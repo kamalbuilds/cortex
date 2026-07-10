@@ -66,16 +66,17 @@ def handle_message(
 
         deterministic = run_deterministic_pipeline(text, deps)
         if deterministic is not None:
-            streamer = say_stream()
-            streamer.append(markdown_text=deterministic)
-            feedback_blocks = build_feedback_blocks()
-            streamer.stop(blocks=feedback_blocks)
+            say(
+                text=deterministic.text,
+                blocks=deterministic.blocks,
+                thread_ts=thread_ts,
+            )
             conversation_store.set_history(
                 channel_id,
                 thread_ts,
                 [
                     {"role": "user", "content": text},
-                    {"role": "assistant", "content": deterministic},
+                    {"role": "assistant", "content": deterministic.text},
                 ],
             )
             return

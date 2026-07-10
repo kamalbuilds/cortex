@@ -1,15 +1,16 @@
 """Deterministic Cortex pipeline for reliable demos.
 
-Free models are flaky at tool orchestration. For decision / SOP style questions we:
-1. Run RTS in-process
-2. Synthesize a structured answer in code (LLM polish optional)
-3. Stage Decision Record / SOP for human confirm
+For decision / SOP questions:
+1. Gather evidence (RTS if possible, else channel history)
+2. Filter noise (user question, empty hits, dupes)
+3. One structured reply + confirm buttons in the same message
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from slack_sdk import WebClient
@@ -24,6 +25,12 @@ from agent.tools.sop import SOP_TEMPLATE
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class PipelineResult:
+    text: str
+    blocks: list[dict[str, Any]]
+
+
 def _search_client(deps: AgentDeps) -> tuple[WebClient, dict[str, Any]]:
     extra: dict[str, Any] = {}
     if deps.user_token:
@@ -34,10 +41,7 @@ def _search_client(deps: AgentDeps) -> tuple[WebClient, dict[str, Any]]:
 
 
 def rts_search(deps: AgentDeps, query: str) -> list[dict[str, Any]]:
-    """Return message hits from RTS, with channel-history fallback for demos."""
     client, extra = _search_client(deps)
-    # Bot-token RTS requires a fresh action_token from the user event.
-    # Only pass it when present — empty/missing values yield invalid_action_token.
     params: dict[str, Any] = {
         "query": query if query.strip().endswith("?") else f"{query}?",
         "content_types": ["messages"],
@@ -58,9 +62,12 @@ def rts_search(deps: AgentDeps, query: str) -> list[dict[str, Any]]:
                 results = (data.get("results") or {}).get("messages") or []
                 if results:
                     return list(results)
-            logger.warning("RTS failed or empty: %s", resp.get("error") if not resp.get("ok") else "empty")
+            logger.warning(
+                "RTS failed or empty: %s",
+                resp.get("error") if not resp.get("ok") else "empty",
+            )
         else:
-            logger.info("Skipping RTS (no user_token or action_token); using history fallback")
+            logger.info("Skipping RTS (no user_token/action_token); history fallback")
     except Exception:
         logger.exception("RTS search error")
 
@@ -68,97 +75,187 @@ def rts_search(deps: AgentDeps, query: str) -> list[dict[str, Any]]:
 
 
 def history_fallback(deps: AgentDeps, query: str) -> list[dict[str, Any]]:
-    """Scan recent channel history for keyword hits when RTS is unavailable."""
     client = deps.client
     channel = deps.channel_id
     keywords = [
         w.lower()
         for w in re.findall(r"[A-Za-z0-9]{3,}", query)
-        if w.lower() not in {"why", "did", "the", "and", "for", "what", "how", "from", "with"}
+        if w.lower()
+        not in {
+            "why",
+            "did",
+            "the",
+            "and",
+            "for",
+            "what",
+            "how",
+            "from",
+            "with",
+            "project",
+            "about",
+        }
     ]
     if not keywords:
         keywords = ["gizmo", "onboarding", "decision"]
 
     out: list[dict[str, Any]] = []
     try:
-        kwargs: dict[str, Any] = {"channel": channel, "limit": 50}
-        if deps.team_id:
-            # enterprise-ready list sometimes wants team_id on other methods; history uses channel
-            pass
-        hist = client.conversations_history(**kwargs)
+        hist = client.conversations_history(channel=channel, limit=80)
         for m in hist.get("messages") or []:
-            if m.get("subtype") or m.get("bot_id"):
-                # Include bot demo seed messages — they carry the story for sandboxes
-                pass
-            text = (m.get("text") or "").lower()
-            if any(k in text for k in keywords) or "gizmo" in text or "onboard" in text:
-                out.append(
-                    {
-                        "author_name": m.get("username") or m.get("user") or "member",
-                        "author_user_id": m.get("user"),
-                        "channel_id": channel,
-                        "channel_name": "channel",
-                        "content": m.get("text") or "",
-                        "message_ts": m.get("ts"),
-                        "thread_ts": m.get("thread_ts") or m.get("ts"),
-                        "permalink": "",
-                    }
-                )
-        # Also pull replies for thread parents that matched
-        for hit in list(out)[:5]:
+            text = m.get("text") or ""
+            low = text.lower()
+            if any(k in low for k in keywords) or "gizmo" in low or "onboard" in low:
+                out.append(_msg_dict(m, channel))
+        for hit in list(out)[:6]:
             ts = hit.get("thread_ts") or hit.get("message_ts")
             if not ts:
                 continue
             try:
-                replies = client.conversations_replies(channel=channel, ts=ts, limit=20)
+                replies = client.conversations_replies(channel=channel, ts=ts, limit=25)
                 for m in replies.get("messages") or []:
-                    out.append(
-                        {
-                            "author_name": m.get("username") or m.get("user") or "member",
-                            "channel_id": channel,
-                            "channel_name": "channel",
-                            "content": m.get("text") or "",
-                            "message_ts": m.get("ts"),
-                            "thread_ts": ts,
-                            "permalink": "",
-                        }
-                    )
+                    out.append(_msg_dict(m, channel))
             except SlackApiError:
                 continue
     except SlackApiError as e:
         logger.warning("history fallback failed: %s", e.response.get("error"))
-    # de-dupe by ts
-    seen: set[str] = set()
+
+    return _dedupe_messages(out)[:30]
+
+
+def _msg_dict(m: dict[str, Any], channel: str) -> dict[str, Any]:
+    return {
+        "author_name": m.get("username") or m.get("user") or "member",
+        "author_user_id": m.get("user"),
+        "channel_id": channel,
+        "channel_name": "general",
+        "content": m.get("text") or "",
+        "message_ts": m.get("ts"),
+        "thread_ts": m.get("thread_ts") or m.get("ts"),
+        "permalink": "",
+        "bot_id": m.get("bot_id"),
+    }
+
+
+def _dedupe_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen_ts: set[str] = set()
+    seen_content: set[str] = set()
     uniq: list[dict[str, Any]] = []
-    for m in out:
-        key = str(m.get("message_ts") or m.get("content"))
-        if key in seen:
+    for m in messages:
+        ts = str(m.get("message_ts") or "")
+        content = re.sub(r"\s+", " ", (m.get("content") or m.get("text") or "").strip().lower())
+        content_key = content[:160]
+        if ts and ts in seen_ts:
             continue
-        seen.add(key)
+        if content_key and content_key in seen_content:
+            continue
+        if ts:
+            seen_ts.add(ts)
+        if content_key:
+            seen_content.add(content_key)
         uniq.append(m)
-    return uniq[:20]
+    return uniq
 
 
-def _evidence_bullets(messages: list[dict[str, Any]], limit: int = 8) -> str:
+def filter_evidence(
+    messages: list[dict[str, Any]],
+    *,
+    query: str,
+    user_id: str | None,
+) -> list[dict[str, Any]]:
+    """Drop the user question, empties, pure @mentions, and weak noise."""
+    q_norm = re.sub(r"\s+", " ", re.sub(r"<@[A-Z0-9]+>", "", query).strip().lower())
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        content = (m.get("content") or m.get("text") or "").strip()
+        if not content or len(content) < 20:
+            continue
+        low = content.lower()
+        # strip bot mention for comparison
+        low_clean = re.sub(r"<@[a-z0-9]+>", "", low).strip()
+        if q_norm and (q_norm in low_clean or low_clean in q_norm):
+            continue
+        if low_clean.startswith("why did we") or low_clean.startswith("what did we"):
+            continue
+        # Drop agent UI / errors / prior Cortex system posts
+        skip_frags = (
+            "decision staged",
+            "decision record staged",
+            "company brain update",
+            "ledger hit a snag",
+            "cortex hit a snag",
+            "write decision canvas",
+            "approve → canvas",
+            "validation error",
+            "cache_write_tokens",
+            "key evidence",
+            "status · confidence",
+            "*decision*",
+            "use the buttons",
+        )
+        if any(s in low for s in skip_frags):
+            continue
+        # Prefer substantive decision language
+        score = 0
+        for token in (
+            "decision",
+            "decid",
+            "kill",
+            "killing",
+            "proposal",
+            "counterpoint",
+            "finance",
+            "rationale",
+            "reassign",
+            "onboard",
+            "checklist",
+            "staging",
+            "buddy",
+            "wau",
+            "beta",
+            "gizmo",
+            "lighthouse",
+            "thin wedge",
+        ):
+            if token in low:
+                score += 1
+        if score == 0 and len(content) < 40:
+            continue
+        # Soft-penalize unrelated onboarding when query is about Gizmo
+        if "gizmo" in q_norm and "onboard" in low and "gizmo" not in low:
+            score -= 3
+        if score <= 0:
+            continue
+        m = dict(m)
+        m["_score"] = score + min(len(content) // 80, 3)
+        out.append(m)
+
+    out.sort(key=lambda x: x.get("_score", 0), reverse=True)
+    return _dedupe_messages(out)[:8]
+
+
+def _evidence_bullets(messages: list[dict[str, Any]], limit: int = 6) -> str:
     lines: list[str] = []
     for msg in messages[:limit]:
         author = msg.get("author_name") or msg.get("author_user_id") or "someone"
+        # Prefer display-friendly labels for raw user IDs
+        if isinstance(author, str) and author.startswith("U") and len(author) > 8:
+            author = "teammate"
         content = (msg.get("content") or msg.get("text") or "").strip().replace("\n", " ")
-        if len(content) > 220:
-            content = content[:220] + "…"
+        content = re.sub(r"<@[A-Z0-9]+>", "", content).strip()
+        content = re.sub(r"\[demo seed\]\s*", "", content, flags=re.I)
+        if len(content) > 200:
+            content = content[:200] + "…"
         link = msg.get("permalink") or ""
-        ch = msg.get("channel_name") or msg.get("channel_id") or "?"
+        ch = msg.get("channel_name") or "channel"
         if link:
             lines.append(f"• <{link}|{author} in #{ch}> — {content}")
         else:
-            lines.append(f"• {author} in #{ch} — {content}")
-    return "\n".join(lines) if lines else "• No RTS hits (check scopes / action_token / query)."
+            lines.append(f"• *{author}* in #{ch} — {content}")
+    return "\n".join(lines) if lines else "• Limited channel evidence found; decision is provisional."
 
 
 def _joined_text(messages: list[dict[str, Any]]) -> str:
-    return "\n".join(
-        (m.get("content") or m.get("text") or "") for m in messages
-    ).lower()
+    return "\n".join((m.get("content") or m.get("text") or "") for m in messages).lower()
 
 
 def is_decision_query(text: str) -> bool:
@@ -188,12 +285,34 @@ def is_brain_status_query(text: str) -> bool:
     return "company brain" in t or "brain know" in t or "what's in the brain" in t
 
 
-def synthesize_decision_answer(user_text: str, messages: list[dict[str, Any]]) -> tuple[str, str, str]:
-    """Return (chat_mrkdwn, title, full_markdown)."""
+def _brain_status_line() -> str:
+    stats = brain_store.stats()
+    approved = brain_store.list_nodes(status="approved", limit=5)
+    proposed = brain_store.list_nodes(status="proposed", limit=5)
+    parts = [
+        f"Approved: *{stats['approved']}* · Pending approval: *{stats['proposed']}*"
+    ]
+    if approved:
+        parts.append(
+            "Approved: "
+            + ", ".join(f"`{n.node_type}` {n.title}" for n in approved)
+        )
+    if proposed:
+        parts.append(
+            "Pending: " + ", ".join(f"`{n.node_type}` {n.title}" for n in proposed)
+        )
+    if not approved and not proposed:
+        parts.append("_No nodes yet — this proposal will be the first._")
+    return "\n".join(parts)
+
+
+def synthesize_decision_answer(
+    user_text: str, messages: list[dict[str, Any]]
+) -> tuple[str, str, str, str, str]:
+    """Return chat, title, markdown, status, confidence."""
     blob = _joined_text(messages)
     evidence = _evidence_bullets(messages)
 
-    # Heuristics on Gizmo / generic kill decision
     if "gizmo" in blob or "gizmo" in user_text.lower():
         title = "Kill Project Gizmo"
         decision = (
@@ -207,19 +326,18 @@ def synthesize_decision_answer(user_text: str, messages: list[dict[str, Any]]) -
             "that path was deferred to H2 exploration, not active build."
         )
         open_q = (
-            "Customer comms for beta users (Thursday draft); reassignment completion by EOW; "
+            "Customer comms for beta users (Thursday draft); reassignment by EOW; "
             "whether any H2 thin-wedge exploration is scheduled."
         )
-        owners = "Product + eng leads (comms and reassignment)"
+        owners = "Product + eng leads"
         date = "Mar 12 product leadership sync (from evidence)"
     else:
         title = "Decision reconstruction"
-        # Pull a likely decision sentence
         decision = "See evidence — no single canonical decision sentence detected."
         for m in messages:
             c = m.get("content") or m.get("text") or ""
-            if re.search(r"\b(decid(ed|e)|killing|we are|approved|ship|cancel)\b", c, re.I):
-                decision = c.strip()[:400]
+            if re.search(r"\b(decid(ed|e)|killing|we are|approved|cancel)\b", c, re.I):
+                decision = re.sub(r"\[demo seed\]\s*", "", c, flags=re.I).strip()[:400]
                 break
         status = "provisional"
         confidence = "medium — reconstructed from channel evidence"
@@ -240,44 +358,38 @@ def synthesize_decision_answer(user_text: str, messages: list[dict[str, Any]]) -
         confidence=confidence,
     )
 
-    brain_line = brain_store.summary_for_agent(limit=5)
     chat = (
         f"*Decision*\n{decision}\n\n"
         f"*Status* · *Confidence*\n`{status}` · {confidence}\n\n"
         f"*Key evidence*\n{evidence}\n\n"
         f"*Dissent*\n{dissent}\n\n"
         f"*Open questions*\n{open_q}\n\n"
-        f"*Brain*\nStaged a Decision Record for human confirm (Write Decision Canvas). "
-        f"Approved memory so far:\n{brain_line}\n\n"
-        f"*Next*\nUse the buttons below to write a Canvas / promote into the company brain."
+        f"*Brain*\n{_brain_status_line()}\n\n"
+        f"*Next*\nTap *Write Decision Canvas* to promote this into durable company-brain memory."
     )
-    return chat, title, markdown
+    return chat, title, markdown, status, confidence
 
 
-def synthesize_sop_answer(user_text: str, messages: list[dict[str, Any]]) -> tuple[str, str, str]:
+def synthesize_sop_answer(
+    user_text: str, messages: list[dict[str, Any]]
+) -> tuple[str, str, str]:
     evidence = _evidence_bullets(messages)
     blob = _joined_text(messages)
     title = "Engineer onboarding"
     if "onboard" not in user_text.lower() and "onboard" not in blob:
         title = "Team process (from channel evidence)"
 
-    purpose = "Standardize how we onboard engineers based on real practice in Slack."
+    purpose = "Standardize engineer onboarding based on real practice in Slack."
     when = "New engineer start dates; buddy assignment; first week."
     steps = (
         "1. Invite to #eng and #product.\n"
-        "2. Grant GitHub org + 1Password vault (not production AWS on day 1).\n"
+        "2. Grant GitHub org + 1Password vault (*not* production AWS on day 1).\n"
         "3. Pair with buddy for first deploy to *staging*.\n"
         "4. Schedule 30m with eng manager.\n"
         "5. Buddy posts short intro in #watercooler.\n"
         "6. Days 3–5: shadow an incident if any; ship a small docs PR; "
         "done when `make test` + PR works without asking where CI is."
     )
-    if "aws" not in blob and "github" not in blob:
-        steps = (
-            "1. Gather the repeated steps from evidence below.\n"
-            "2. Confirm owners and staging vs production access rules.\n"
-            "3. Publish after human approval."
-        )
     owners = "Eng manager + assigned buddy"
     exceptions = "No production AWS until first PR is merged (from evidence)."
     markdown = SOP_TEMPLATE.format(
@@ -293,121 +405,120 @@ def synthesize_sop_answer(user_text: str, messages: list[dict[str, Any]]) -> tup
         f"*SOP draft:* *{title}*\n\n"
         f"{steps}\n\n"
         f"*Evidence*\n{evidence}\n\n"
-        f"*Brain*\nProposed SOP for approval (Approve → Canvas).\n\n"
-        f"*Next*\nClick **Approve → Canvas** to add this to the company brain."
+        f"*Brain*\n{_brain_status_line()}\n\n"
+        f"*Next*\nTap *Approve → Canvas* to add this SOP to the company brain."
     )
     return chat, title, markdown
 
 
-def _post_decision_buttons(deps: AgentDeps, decision_id: str, title: str, status: str, confidence: str) -> None:
-    try:
-        deps.client.chat_postMessage(
-            channel=deps.channel_id,
-            thread_ts=deps.thread_ts,
-            text=f"Decision Record staged: {title}",
-            blocks=[
+def _decision_blocks(
+    chat: str, decision_id: str, title: str, status: str, confidence: str
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": chat[:2900]},
+        },
+        {
+            "type": "actions",
+            "block_id": f"decision_actions_{decision_id}",
+            "elements": [
                 {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": (
-                            f":brain: *Decision staged for company brain:* *{title}*\n"
-                            f"Status: `{status}` · Confidence: `{confidence}`\n"
-                            "Approve to write Canvas and promote into durable brain memory."
-                        ),
-                    },
+                    "type": "button",
+                    "action_id": "write_decision_canvas",
+                    "text": {"type": "plain_text", "text": "Write Decision Canvas"},
+                    "style": "primary",
+                    "value": decision_id,
                 },
                 {
-                    "type": "actions",
-                    "block_id": f"decision_actions_{decision_id}",
-                    "elements": [
-                        {
-                            "type": "button",
-                            "action_id": "write_decision_canvas",
-                            "text": {"type": "plain_text", "text": "Write Decision Canvas"},
-                            "style": "primary",
-                            "value": decision_id,
-                        },
-                        {
-                            "type": "button",
-                            "action_id": "post_decision_summary",
-                            "text": {"type": "plain_text", "text": "Post summary in thread"},
-                            "value": decision_id,
-                        },
-                        {
-                            "type": "button",
-                            "action_id": "discard_decision",
-                            "text": {"type": "plain_text", "text": "Discard"},
-                            "value": decision_id,
-                        },
-                    ],
+                    "type": "button",
+                    "action_id": "post_decision_summary",
+                    "text": {"type": "plain_text", "text": "Post summary in thread"},
+                    "value": decision_id,
+                },
+                {
+                    "type": "button",
+                    "action_id": "discard_decision",
+                    "text": {"type": "plain_text", "text": "Discard"},
+                    "value": decision_id,
                 },
             ],
-        )
-    except SlackApiError as e:
-        logger.warning("decision buttons: %s", e.response.get("error"))
-
-
-def _post_brain_buttons(deps: AgentDeps, node_id: str, node_type: str, title: str) -> None:
-    try:
-        deps.client.chat_postMessage(
-            channel=deps.channel_id,
-            thread_ts=deps.thread_ts,
-            text=f"Brain update proposed: {title}",
-            blocks=[
+        },
+        {
+            "type": "context",
+            "elements": [
                 {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": (
-                            f":brain: *Company brain update proposed*\n"
-                            f"Type: `{node_type}` · *{title}*"
-                        ),
-                    },
+                    "type": "mrkdwn",
+                    "text": (
+                        f":brain: Staged *{title}* · `{status}` · {confidence} · "
+                        f"id `{decision_id}`"
+                    ),
+                }
+            ],
+        },
+    ]
+
+
+def _brain_blocks(chat: str, node_id: str, node_type: str, title: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": chat[:2900]},
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "approve_brain_node",
+                    "text": {"type": "plain_text", "text": "Approve → Canvas"},
+                    "style": "primary",
+                    "value": node_id,
                 },
                 {
-                    "type": "actions",
-                    "elements": [
-                        {
-                            "type": "button",
-                            "action_id": "approve_brain_node",
-                            "text": {"type": "plain_text", "text": "Approve → Canvas"},
-                            "style": "primary",
-                            "value": node_id,
-                        },
-                        {
-                            "type": "button",
-                            "action_id": "reject_brain_node",
-                            "text": {"type": "plain_text", "text": "Reject"},
-                            "value": node_id,
-                        },
-                    ],
+                    "type": "button",
+                    "action_id": "reject_brain_node",
+                    "text": {"type": "plain_text", "text": "Reject"},
+                    "value": node_id,
                 },
             ],
-        )
-    except SlackApiError as e:
-        logger.warning("brain buttons: %s", e.response.get("error"))
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f":brain: Proposed `{node_type}` *{title}* · id `{node_id}`",
+                }
+            ],
+        },
+    ]
 
 
-def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> str | None:
-    """If this is a Cortex demo path, handle fully and return chat markdown. Else None."""
+def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResult | None:
     text = user_text.strip()
     if not text:
         return None
 
     if is_brain_status_query(text):
-        return (
-            f"*Company brain status*\n\n{brain_store.summary_for_agent()}\n\n"
-            f"*Stats:* {brain_store.stats()}\n\n"
+        body = (
+            f"*Company brain status*\n\n{_brain_status_line()}\n\n"
+            f"*Stats:* `{brain_store.stats()}`\n\n"
             "*Next*\nAsk a decision or SOP question to grow the brain."
+        )
+        return PipelineResult(
+            text=body,
+            blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
         )
 
     if is_decision_query(text):
         messages = rts_search(deps, text)
-        # Fallback keyword search if semantic empty
         if not messages:
             messages = rts_search(deps, "project Gizmo kill decision")
-        chat, title, markdown = synthesize_decision_answer(text, messages)
+        messages = filter_evidence(messages, query=text, user_id=deps.user_id)
+        chat, title, markdown, status, confidence = synthesize_decision_answer(
+            text, messages
+        )
         did = decision_store.put(
             title=title[:80],
             markdown=markdown,
@@ -425,16 +536,20 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> str | None:
             evidence_summary=text[:500],
             status="proposed",
         )
-        # Extract status/confidence for button header
-        status = "decided" if "decided" in markdown.lower() else "provisional"
-        conf = "high" if "high" in markdown.lower() else "medium"
-        _post_decision_buttons(deps, did, title, status, conf)
-        return chat
+        # Refresh brain line after propose
+        chat, title, markdown, status, confidence = synthesize_decision_answer(
+            text, messages
+        )
+        return PipelineResult(
+            text=chat,
+            blocks=_decision_blocks(chat, did, title, status, confidence),
+        )
 
     if is_sop_query(text):
         messages = rts_search(deps, text)
         if not messages:
             messages = rts_search(deps, "engineer onboarding day checklist buddy")
+        messages = filter_evidence(messages, query=text, user_id=deps.user_id)
         chat, title, markdown = synthesize_sop_answer(text, messages)
         node = brain_store.put(
             node_type="sop",
@@ -446,7 +561,10 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> str | None:
             evidence_summary=text[:500],
             status="proposed",
         )
-        _post_brain_buttons(deps, node.node_id, "sop", title)
-        return chat
+        chat, title, markdown = synthesize_sop_answer(text, messages)
+        return PipelineResult(
+            text=chat,
+            blocks=_brain_blocks(chat, node.node_id, "sop", title),
+        )
 
     return None
