@@ -9,16 +9,16 @@ from listeners.views.app_home_builder import build_app_home_view
 
 SUGGESTED_PROMPTS = [
     {
-        "title": "Why did we decide X?",
+        "title": "Ask anything",
         "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations and propose a brain node.",
     },
     {
-        "title": "SOP from reality",
-        "message": "Write an SOP for engineer onboarding based on how we actually onboard people in this workspace. Use RTS and propose it to the company brain.",
+        "title": "Stop interrupting",
+        "message": "What is Eliza doing? Summarize from public work signals only — do not ping her.",
     },
     {
-        "title": "Company brain status",
-        "message": "What is already in the company brain? Summarize approved decisions and SOPs, then tell me what is still missing.",
+        "title": "Multiplayer build",
+        "message": "Build a multiplayer dashboard for Project Gizmo and Edge accounts we can share in this channel.",
     },
 ]
 

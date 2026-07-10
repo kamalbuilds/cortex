@@ -17,6 +17,9 @@ def test_query_classifiers():
     assert is_people_status_query("what is <@U123ABC> doing?")
     assert is_people_status_query("what is Eliza doing?")
     assert not is_people_status_query("Why did we kill project Gizmo?")
+    from agent.pipeline import is_multiplayer_build_query
+
+    assert is_multiplayer_build_query("build a multiplayer dashboard for Gizmo")
 
 
 def test_filter_drops_question_and_dupes():

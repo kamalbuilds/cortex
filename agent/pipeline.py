@@ -281,6 +281,24 @@ def is_sop_query(text: str) -> bool:
     return "sop" in t or "onboarding" in t or "playbook" in t or "how do we" in t
 
 
+def is_multiplayer_build_query(text: str) -> bool:
+    """PromptQL pillar 4: build dashboards/apps in the place you communicate."""
+    t = text.lower()
+    return any(
+        k in t
+        for k in (
+            "dashboard",
+            "multiplayer",
+            "build a",
+            "build me",
+            "status board",
+            "scorecard",
+            "create a canvas",
+            "shared board",
+        )
+    )
+
+
 def is_brain_status_query(text: str) -> bool:
     t = text.lower()
     return "company brain" in t or "brain know" in t or "what's in the brain" in t
@@ -332,20 +350,30 @@ def _resolve_person(deps: AgentDeps, text: str) -> tuple[str | None, str]:
         except SlackApiError:
             return uid, uid
 
-    # Name match against workspace users
+    # Name match against workspace users (Eliza, eliza_berry, "Eliza Berry")
     m = re.search(
-        r"what(?:'s| is)\s+([A-Za-z][A-Za-z0-9._-]{1,30})\s+(?:doing|working)",
+        r"what(?:'s| is)\s+@?([A-Za-z][A-Za-z0-9._-]{1,30})\s+(?:doing|working)",
         text,
         re.I,
     )
     if not m:
+        # fallback: "status for Eliza" / "Eliza's status"
+        m = re.search(
+            r"(?:status for|about)\s+@?([A-Za-z][A-Za-z0-9._-]{1,30})\b",
+            text,
+            re.I,
+        )
+    if not m:
         return None, ""
-    needle = m.group(1).lower()
+    needle = m.group(1).lower().strip("@")
     try:
         kwargs: dict[str, Any] = {"limit": 200}
-        # Enterprise Grid sandboxes often need team_id for workspace-scoped lists
-        if deps.team_id and not str(deps.team_id).startswith("E"):
-            kwargs["team_id"] = deps.team_id
+        # Workspace team id (T…), not enterprise (E…)
+        team = deps.team_id
+        if team and str(team).startswith("T"):
+            kwargs["team_id"] = team
+        elif not team:
+            kwargs["team_id"] = "T0BGHG31V7U"  # getledger default workspace
         cursor = None
         while True:
             if cursor:
@@ -360,7 +388,12 @@ def _resolve_person(deps: AgentDeps, text: str) -> tuple[str | None, str]:
                     (u.get("profile") or {}).get("display_name", "").lower(),
                     (u.get("profile") or {}).get("real_name", "").lower(),
                 ]
-                if any(needle == n or needle in n for n in names if n):
+                # eliza matches eliza_berry / Eliza Berry
+                if any(
+                    needle == n or needle in n or n.startswith(needle)
+                    for n in names
+                    if n
+                ):
                     uid = u.get("id")
                     display = u.get("real_name") or u.get("name") or uid
                     return uid, display
@@ -372,77 +405,134 @@ def _resolve_person(deps: AgentDeps, text: str) -> tuple[str | None, str]:
     return None, m.group(1)
 
 
+def _scan_user_activity(
+    deps: AgentDeps, uid: str, *, max_items: int = 8
+) -> list[dict[str, str]]:
+    """Collect public channel posts by (or about) a user — no interrupt."""
+    client = deps.client
+    items: list[dict[str, str]] = []
+
+    # Workspace-wide public channels
+    channels: list[dict[str, Any]] = []
+    try:
+        kwargs: dict[str, Any] = {"types": "public_channel", "limit": 50}
+        if deps.team_id and not str(deps.team_id).startswith("E"):
+            kwargs["team_id"] = deps.team_id
+        channels = client.conversations_list(**kwargs).get("channels") or []
+    except SlackApiError as e:
+        logger.warning("conversations_list: %s", e.response.get("error"))
+        channels = [{"id": deps.channel_id, "name": "channel"}]
+
+    for ch in channels:
+        cid = ch.get("id")
+        cname = ch.get("name") or "channel"
+        if not cid:
+            continue
+        try:
+            client.conversations_join(channel=cid)
+        except SlackApiError:
+            pass
+        try:
+            hist = client.conversations_history(channel=cid, limit=40)
+        except SlackApiError:
+            continue
+        for m in hist.get("messages") or []:
+            text = (m.get("text") or "").strip()
+            if not text or text.startswith("<@") and "has joined" in text:
+                continue
+            if m.get("subtype") in {"channel_join", "channel_leave"}:
+                continue
+            from_user = m.get("user") == uid
+            about_user = f"<@{uid}>" in text
+            if not (from_user or about_user):
+                continue
+            # skip join-only and meta questions about them
+            low = text.lower()
+            if "has joined the channel" in low:
+                continue
+            if "what is" in low and "doing" in low:
+                continue
+            if "cortex" in low and from_user is False and about_user:
+                # skip @Cortex questions that only mention the person
+                if "why did" in low or "what is" in low:
+                    continue
+            items.append(
+                {
+                    "channel": cname,
+                    "text": re.sub(r"<@[UW][A-Z0-9]+>", "", text).strip()[:280],
+                    "ts": m.get("ts") or "",
+                    "from_user": "yes" if from_user else "no",
+                }
+            )
+
+    # Prefer posts *by* them, then about them; newest first if ts sortable
+    items.sort(key=lambda x: (x["from_user"] != "yes", x["ts"]), reverse=False)
+    items.sort(key=lambda x: x["ts"], reverse=True)
+    # de-dupe text
+    seen: set[str] = set()
+    out: list[dict[str, str]] = []
+    for it in items:
+        key = re.sub(r"\s+", " ", it["text"].lower())[:80]
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(it)
+        if len(out) >= max_items:
+            break
+    return out
+
+
 def synthesize_person_status(deps: AgentDeps, text: str) -> PipelineResult:
-    """Stop-interrupting: summarize what a person is working on from public signals."""
+    """PromptQL pillar 3: stop interrupting — answer from public work signals."""
     uid, name = _resolve_person(deps, text)
     if not uid:
         body = (
-            f"I couldn't resolve who you mean from `{text}`.\n"
-            "Try: `what is @Eliza doing?` with a real @mention."
+            f"I couldn't resolve who you mean.\n"
+            "Try a workspace @mention: `what is @Eliza doing?`"
         )
         return PipelineResult(
             text=body,
             blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
         )
 
-    client = deps.client
-    snippets: list[str] = []
-    # 1) RTS if available
-    hits = rts_search(deps, f"What has <@{uid}> been working on recently?")
-    for h in hits[:12]:
-        author = h.get("author_user_id") or h.get("author_name") or ""
-        content = (h.get("content") or h.get("text") or "").strip()
-        if not content:
-            continue
-        # Prefer messages from them or that @ them
-        if author == uid or uid in content or f"<@{uid}>" in content:
-            snippets.append(content[:240])
-
-    # 2) Channel history fallback — messages from that user
-    try:
-        hist = client.conversations_history(channel=deps.channel_id, limit=100)
-        for m in hist.get("messages") or []:
-            if m.get("user") == uid and (m.get("text") or "").strip():
-                snippets.append((m.get("text") or "")[:240])
-    except SlackApiError:
-        pass
-
-    # de-dupe
-    seen: set[str] = set()
-    clean: list[str] = []
-    for s in snippets:
-        key = re.sub(r"\s+", " ", s.lower())[:100]
-        if key in seen:
-            continue
-        seen.add(key)
-        # skip pure questions to cortex
-        if "why did we kill" in key or "what is" in key and "doing" in key:
-            continue
-        clean.append(re.sub(r"<@[UW][A-Z0-9]+>", "", s).strip())
-        if len(clean) >= 6:
-            break
-
-    if not clean:
+    activity = _scan_user_activity(deps, uid)
+    if not activity:
         body = (
             f"*Status for {name}* (`<@{uid}>`)\n\n"
-            "I don't see enough *public channel* signal yet to answer without interrupting them.\n\n"
+            "No strong *public* channel signal found (I won't DM them).\n\n"
             "*Next*\n"
-            "• Ask them in a thread, or\n"
-            "• Connect user OAuth so RTS can search more of their visible history, or\n"
-            "• Point me at a project channel (`what is @Eliza doing in #eng?`)"
+            "• Point me at a project channel, or\n"
+            "• Connect user OAuth for deeper RTS, or\n"
+            "• Ask them only if you need private context."
         )
     else:
-        bullets = "\n".join(f"• {c}" for c in clean)
+        bullets = "\n".join(
+            f"• *#{a['channel']}* — {a['text'][:200]}" for a in activity
+        )
+        # Lightweight synthesis of themes
+        blob = " ".join(a["text"] for a in activity).lower()
+        themes = []
+        for label, keys in [
+            ("Account / customer work", ("account", "deal", "customer", "renew", "edge", "comms")),
+            ("Product / roadmap", ("roadmap", "product", "feature", "launch")),
+            ("Sales / pipeline", ("deal", "closed", "pipeline", "quota")),
+            ("Support / tickets", ("ticket", "support", "escalat")),
+        ]:
+            if any(k in blob for k in keys):
+                themes.append(label)
+        theme_line = ", ".join(themes) if themes else "mixed active threads"
         body = (
-            f"*Status for {name}* (`<@{uid}>`) — from public Slack signals "
-            f"(no DM interrupt)\n\n"
-            f"*Recent signals*\n{bullets}\n\n"
-            f"*Summary*\n"
-            f"Based on visible messages, {name} appears active on the topics above. "
-            f"I did **not** ping them.\n\n"
+            f"*Status for {name}* (`<@{uid}>`)\n"
+            f"_Public signals only — I did **not** interrupt them (PromptQL pillar: stop status-pinging)._\n\n"
+            f"*Likely focus:* {theme_line}\n\n"
+            f"*Evidence from their workstreams*\n{bullets}\n\n"
+            f"*How Cortex differs*\n"
+            f"Instead of pinging {name}, I read channels they already write in. "
+            f"Their 'agent' here is the public work trail + company brain.\n\n"
             f"*Brain*\n{_brain_status_line()}\n\n"
             f"*Next*\n"
-            f"Want a Decision Record or follow-up draft you can edit before sending?"
+            f"• `build a multiplayer dashboard for {name}'s accounts`\n"
+            f"• or draft a check-in *you* can edit before sending"
         )
 
     return PipelineResult(
@@ -661,6 +751,84 @@ def _brain_blocks(chat: str, node_id: str, node_type: str, title: str) -> list[d
     ]
 
 
+def synthesize_multiplayer_build(deps: AgentDeps, text: str) -> PipelineResult:
+    """PromptQL pillar 4: multiplayer artifact (dashboard Canvas) in-channel."""
+    # Topic from free text
+    topic = re.sub(
+        r"(?i)build( me| a| an)?|dashboard|multiplayer|status board|scorecard|create a canvas|shared board",
+        "",
+        text,
+    ).strip(" .,:")
+    if not topic:
+        topic = "Team status"
+    title = f"Multiplayer board: {topic[:60]}"
+
+    # Pull light evidence for the board
+    messages = filter_evidence(
+        rts_search(deps, topic) or history_fallback(deps, topic),
+        query=topic,
+        user_id=deps.user_id,
+    )
+    evidence = _evidence_bullets(messages, limit=5)
+    approved = brain_store.list_nodes(status="approved", limit=5)
+    brain_bits = (
+        "\n".join(f"- {n.node_type}: {n.title}" for n in approved)
+        or "- (none approved yet)"
+    )
+
+    markdown = f"""# {title}
+
+## Purpose
+Shared multiplayer board living next to the conversation — not another tab.
+
+## Snapshot
+| Area | Status | Notes |
+|------|--------|-------|
+| Decisions | See company brain | {brain_store.stats().get('approved', 0)} approved nodes |
+| Live context | From Slack | Permission-scoped signals |
+| Owners | Team | Update in thread |
+
+## Live signals
+{evidence}
+
+## Company brain
+{brain_bits}
+
+## How to use
+1. Comment in the parent thread to update status
+2. @Cortex to refresh this board
+3. Approve brain nodes so the board compounds
+
+---
+_Built by Cortex in Slack (multiplayer build). Human can re-run anytime._
+"""
+    node = brain_store.put(
+        node_type="fact",
+        title=title[:120],
+        markdown=markdown,
+        channel_id=deps.channel_id,
+        thread_ts=deps.thread_ts,
+        user_id=deps.user_id,
+        evidence_summary=f"multiplayer board for {topic}"[:500],
+        status="proposed",
+    )
+    chat = (
+        f"*Multiplayer board ready to share:* *{title}*\n\n"
+        f"This is PromptQL's 'build in the place you communicate' — a Canvas the whole "
+        f"channel can use, not a private chat export.\n\n"
+        f"*Preview*\n"
+        f"• Live signals from workspace context\n"
+        f"• Company brain snapshot\n"
+        f"• Shared ownership table\n\n"
+        f"*Brain*\n{_brain_status_line()}\n\n"
+        f"*Next*\nTap *Approve → Canvas* to publish the board in-channel."
+    )
+    return PipelineResult(
+        text=chat,
+        blocks=_brain_blocks(chat, node.node_id, "fact", title),
+    )
+
+
 def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResult | None:
     text = user_text.strip()
     if not text:
@@ -680,6 +848,9 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
     # Prefer people-status over generic "what is" decision heuristics
     if is_people_status_query(text):
         return synthesize_person_status(deps, text)
+
+    if is_multiplayer_build_query(text):
+        return synthesize_multiplayer_build(deps, text)
 
     if is_decision_query(text):
         messages = rts_search(deps, text)

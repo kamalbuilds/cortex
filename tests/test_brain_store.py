@@ -1,4 +1,16 @@
-from agent.brain_store import BrainStore
+import os
+from pathlib import Path
+from importlib import reload
+
+os.environ["CORTEX_STORE_PATH"] = str(Path("/tmp/cortex_brain_unit.json"))
+Path(os.environ["CORTEX_STORE_PATH"]).unlink(missing_ok=True)
+
+import agent.persist as persist
+import agent.brain_store as brain_mod
+
+reload(persist)
+reload(brain_mod)
+BrainStore = brain_mod.BrainStore
 
 
 def test_propose_approve_list():
@@ -24,7 +36,10 @@ def test_propose_approve_list():
 
 
 def test_sop_node():
-    store = BrainStore()
+    Path(os.environ["CORTEX_STORE_PATH"]).unlink(missing_ok=True)
+    reload(persist)
+    reload(brain_mod)
+    store = brain_mod.BrainStore()
     store.put(
         node_type="sop",
         title="Onboarding",
