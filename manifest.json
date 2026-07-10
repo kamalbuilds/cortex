@@ -1,0 +1,105 @@
+{
+  "display_information": {
+    "name": "Ledger",
+    "description": "Decision archaeology for Slack. Reconstructs why decisions were made via Real-Time Search and stages Decision Records.",
+    "background_color": "#1a1d21"
+  },
+  "features": {
+    "agent_view": {
+      "agent_description": "I reconstruct why decisions were made from live Slack context. Ask me about past decisions, dissent, and open risks — I cite real threads.",
+      "suggested_prompts": [
+        {
+          "title": "Why did we decide X?",
+          "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations."
+        },
+        {
+          "title": "Latest decision",
+          "message": "What is the latest decision about pricing? Include dissent and open risks."
+        },
+        {
+          "title": "Case file",
+          "message": "Build a Decision Record for the Q3 launch scope change with evidence links."
+        }
+      ]
+    },
+    "app_home": {
+      "home_tab_enabled": true,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": {
+      "display_name": "Ledger",
+      "always_online": true
+    }
+  },
+  "oauth_config": {
+    "redirect_urls": [
+      "https://ngrok-free.app/slack/oauth_redirect"
+    ],
+    "scopes": {
+      "user": [
+        "search:read.public",
+        "search:read.private",
+        "search:read.mpim",
+        "search:read.im",
+        "search:read.files",
+        "search:read.users",
+        "channels:history",
+        "channels:read",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "mpim:history",
+        "users:read",
+        "users:read.email",
+        "chat:write",
+        "canvases:read",
+        "canvases:write"
+      ],
+      "bot": [
+        "app_mentions:read",
+        "assistant:write",
+        "channels:history",
+        "channels:read",
+        "channels:join",
+        "chat:write",
+        "canvases:read",
+        "canvases:write",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "im:read",
+        "im:write",
+        "mpim:history",
+        "mpim:read",
+        "reactions:read",
+        "reactions:write",
+        "users:read",
+        "search:read.public",
+        "search:read.files",
+        "search:read.users"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://ngrok-free.app/slack/events",
+      "bot_events": [
+        "app_home_opened",
+        "app_mention",
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim"
+      ]
+    },
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://ngrok-free.app/slack/events"
+    },
+    "is_mcp_enabled": true,
+    "org_deploy_enabled": true,
+    "socket_mode_enabled": true,
+    "token_rotation_enabled": false
+  }
+}
