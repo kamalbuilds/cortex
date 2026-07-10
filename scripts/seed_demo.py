@@ -85,16 +85,25 @@ ONBOARDING = [
 
 
 def _post_script(client: WebClient, channel: str, script: list) -> None:
+    """Post demo history. Prefixed so humans don't confuse seed with agent answers."""
     parent_ts = None
     for kind, text in script:
+        body = f"[demo seed] {text}"
+        kwargs = {"channel": channel, "text": body}
+        # Appear as distinct demo personas when scope allows (chat:write.customize)
+        kwargs["username"] = "Demo Teammate"
+        kwargs["icon_emoji"] = ":bust_in_silhouette:"
         if kind == "reply" and parent_ts:
-            resp = client.chat_postMessage(
-                channel=channel, text=text, thread_ts=parent_ts
-            )
-        else:
-            resp = client.chat_postMessage(channel=channel, text=text)
-            if kind == "thread":
-                parent_ts = resp["ts"]
+            kwargs["thread_ts"] = parent_ts
+        try:
+            resp = client.chat_postMessage(**kwargs)
+        except SlackApiError:
+            # Fallback without customize
+            kwargs.pop("username", None)
+            kwargs.pop("icon_emoji", None)
+            resp = client.chat_postMessage(**kwargs)
+        if kind == "thread":
+            parent_ts = resp["ts"]
         print(f"  posted {resp['ts']}: {text[:55]}…")
         time.sleep(0.35)
 

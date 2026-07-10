@@ -5,6 +5,7 @@ from slack_bolt import BoltContext, Say, SayStream, SetStatus
 from slack_sdk import WebClient
 
 from agent import AgentDeps, run_agent
+from agent.pipeline import run_deterministic_pipeline
 from listeners.views.feedback_builder import build_feedback_blocks
 from thread_context import conversation_store
 
@@ -49,13 +50,6 @@ def handle_app_mentioned(
 
         set_status(status="Reconstructing decision…", loading_messages=LOADING)
 
-        history = conversation_store.get_history(channel_id, thread_ts)
-
-        if history:
-            input_items = history + [{"role": "user", "content": cleaned_text}]
-        else:
-            input_items = cleaned_text
-
         deps = AgentDeps(
             client=client,
             user_id=user_id,
@@ -67,6 +61,31 @@ def handle_app_mentioned(
             or event.get("action_token"),
             team_id=context.team_id,
         )
+
+        # Reliable demo path: RTS + structured Decision/SOP without free-model flakiness
+        deterministic = run_deterministic_pipeline(cleaned_text, deps)
+        if deterministic is not None:
+            streamer = say_stream()
+            streamer.append(markdown_text=deterministic)
+            feedback_blocks = build_feedback_blocks()
+            streamer.stop(blocks=feedback_blocks)
+            conversation_store.set_history(
+                channel_id,
+                thread_ts,
+                [
+                    {"role": "user", "content": cleaned_text},
+                    {"role": "assistant", "content": deterministic},
+                ],
+            )
+            return
+
+        history = conversation_store.get_history(channel_id, thread_ts)
+
+        if history:
+            input_items = history + [{"role": "user", "content": cleaned_text}]
+        else:
+            input_items = cleaned_text
+
         result = run_agent(input_items, deps)
 
         streamer = say_stream()
