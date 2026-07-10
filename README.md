@@ -15,13 +15,18 @@ Not a generic chatbot. Not a fork of Slack. The brain *inside* Slack.
 | Impact | Every knowledge org re-debates decisions weekly |
 | Demo wow | Brain gets smarter mid-demo after Approve |
 
-## Capabilities
+## Capabilities (PromptQL-class, Slack-native)
 
-1. **Ask anything** — reconstruct decisions with permalinks  
-2. **Decision Records** — stage → Write Canvas → brain  
-3. **SOP from reality** — draft from how the team *actually* works  
-4. **Company brain** — propose → Approve/Reject → durable Canvas  
-5. **App Home** — brain map (approved / pending / SOPs / decisions)
+| PromptQL pillar | Cortex in Slack |
+|-----------------|-----------------|
+| 1. Ask anything | RTS + history → Decision Record with citations |
+| 2. Build an SOP | SOP from how the team actually works → Approve → Canvas |
+| 3. Stop interrupting | `what is Eliza doing?` scans public work (e.g. #acct-edge) — **no ping** |
+| 4. Multiplayer build | `build a multiplayer dashboard for …` → shared Canvas board |
+
+Plus: company brain (propose → approve), App Home map, disk-backed drafts so buttons survive reloads.
+
+Sandbox demo user: **Eliza Berry** (`@eliza_berry`) already has Edge account work in `#acct-edge`.
 
 ## Quick start
 
