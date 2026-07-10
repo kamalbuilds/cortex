@@ -7,10 +7,16 @@ from agent.pipeline import (
 )
 
 
+from agent.pipeline import is_people_status_query
+
+
 def test_query_classifiers():
     assert is_decision_query("Why did we kill project Gizmo?")
     assert is_sop_query("Write an SOP for engineer onboarding")
     assert is_brain_status_query("What is already in the company brain?")
+    assert is_people_status_query("what is <@U123ABC> doing?")
+    assert is_people_status_query("what is Eliza doing?")
+    assert not is_people_status_query("Why did we kill project Gizmo?")
 
 
 def test_filter_drops_question_and_dupes():

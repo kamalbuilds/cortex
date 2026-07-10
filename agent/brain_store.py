@@ -1,16 +1,13 @@
-"""Cortex company brain: proposed and approved institutional memory nodes.
-
-Nodes are staged for human approval before Canvas write. Approved nodes stay
-in-process for the agent to cite (demo persistence). No bulk RTS export.
-"""
+"""Cortex company brain: disk-backed proposed/approved memory nodes."""
 
 from __future__ import annotations
 
 import secrets
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
+
+from agent.persist import load_store, save_store
 
 NodeType = Literal["decision", "sop", "fact", "risk", "commitment"]
 NodeStatus = Literal["proposed", "approved", "rejected"]
@@ -33,7 +30,6 @@ class BrainNode:
 
     def to_public_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        # Keep payloads small for App Home / tool output
         if len(d.get("markdown") or "") > 800:
             d["markdown_preview"] = d["markdown"][:800] + "…"
             del d["markdown"]
@@ -41,11 +37,41 @@ class BrainNode:
 
 
 class BrainStore:
-    def __init__(self, ttl_seconds: int = 7 * 86400, max_items: int = 500):
-        self._nodes: dict[str, BrainNode] = {}
-        self._lock = threading.Lock()
+    def __init__(self, ttl_seconds: int = 30 * 86400, max_items: int = 500):
         self._ttl_seconds = ttl_seconds
         self._max_items = max_items
+
+    def _all(self) -> dict[str, BrainNode]:
+        raw = load_store().get("brain") or {}
+        out: dict[str, BrainNode] = {}
+        now = time.time()
+        for k, v in raw.items():
+            try:
+                node = BrainNode(**v)
+            except TypeError:
+                continue
+            # Keep approved forever within file; expire old proposed/rejected
+            if (
+                node.status != "approved"
+                and now - node.created_at > self._ttl_seconds
+            ):
+                continue
+            out[k] = node
+        return out
+
+    def _write(self, items: dict[str, BrainNode]) -> None:
+        if len(items) > self._max_items:
+            removable = sorted(
+                (n for n in items.values() if n.status != "approved"),
+                key=lambda n: n.created_at,
+            )
+            for n in removable:
+                if len(items) <= self._max_items:
+                    break
+                items.pop(n.node_id, None)
+        data = load_store()
+        data["brain"] = {k: asdict(v) for k, v in items.items()}
+        save_store(data)
 
     def put(
         self,
@@ -58,8 +84,9 @@ class BrainStore:
         user_id: str,
         evidence_summary: str = "",
         status: NodeStatus = "proposed",
+        node_id: str | None = None,
     ) -> BrainNode:
-        node_id = secrets.token_urlsafe(8)
+        node_id = node_id or secrets.token_urlsafe(8)
         node = BrainNode(
             node_id=node_id,
             node_type=node_type,
@@ -70,53 +97,53 @@ class BrainStore:
             thread_ts=thread_ts,
             user_id=user_id,
             evidence_summary=evidence_summary.strip()[:1000],
+            approved_at=time.time() if status == "approved" else None,
         )
-        with self._lock:
-            self._cleanup()
-            self._nodes[node_id] = node
-            self._enforce_cap()
+        items = self._all()
+        items[node_id] = node
+        self._write(items)
         return node
 
     def get(self, node_id: str) -> BrainNode | None:
-        with self._lock:
-            self._cleanup()
-            return self._nodes.get(node_id)
+        return self._all().get(node_id)
 
     def approve(self, node_id: str, canvas_id: str | None = None) -> BrainNode | None:
-        with self._lock:
-            self._cleanup()
-            node = self._nodes.get(node_id)
-            if not node or node.status != "proposed":
-                return None
-            node.status = "approved"
-            node.approved_at = time.time()
-            if canvas_id:
-                node.canvas_id = canvas_id
-            return node
-
-    def reject(self, node_id: str) -> BrainNode | None:
-        with self._lock:
-            self._cleanup()
-            node = self._nodes.get(node_id)
-            if not node:
-                return None
-            node.status = "rejected"
-            return node
+        items = self._all()
+        node = items.get(node_id)
+        if not node or node.status != "proposed":
+            return None
+        node.status = "approved"
+        node.approved_at = time.time()
+        if canvas_id:
+            node.canvas_id = canvas_id
+        items[node_id] = node
+        self._write(items)
+        return node
 
     def force_approve(
         self, node_id: str, canvas_id: str | None = None
     ) -> BrainNode | None:
-        """Approve regardless of prior status (used after Canvas write)."""
-        with self._lock:
-            self._cleanup()
-            node = self._nodes.get(node_id)
-            if not node:
-                return None
-            node.status = "approved"
-            node.approved_at = time.time()
-            if canvas_id:
-                node.canvas_id = canvas_id
-            return node
+        items = self._all()
+        node = items.get(node_id)
+        if not node:
+            return None
+        node.status = "approved"
+        node.approved_at = time.time()
+        if canvas_id:
+            node.canvas_id = canvas_id
+        items[node_id] = node
+        self._write(items)
+        return node
+
+    def reject(self, node_id: str) -> BrainNode | None:
+        items = self._all()
+        node = items.get(node_id)
+        if not node:
+            return None
+        node.status = "rejected"
+        items[node_id] = node
+        self._write(items)
+        return node
 
     def list_nodes(
         self,
@@ -125,9 +152,7 @@ class BrainStore:
         node_type: NodeType | None = None,
         limit: int = 20,
     ) -> list[BrainNode]:
-        with self._lock:
-            self._cleanup()
-            items = list(self._nodes.values())
+        items = list(self._all().values())
         if status:
             items = [n for n in items if n.status == status]
         if node_type:
@@ -139,7 +164,7 @@ class BrainStore:
         approved = self.list_nodes(status="approved", limit=limit)
         proposed = self.list_nodes(status="proposed", limit=5)
         if not approved and not proposed:
-            return "Company brain is empty. Propose decisions, SOPs, or facts after RTS search."
+            return "Company brain is empty. Propose decisions, SOPs, or facts after search."
         lines = ["## Company brain (approved memory)"]
         if not approved:
             lines.append("_No approved nodes yet._")
@@ -156,9 +181,7 @@ class BrainStore:
         return "\n".join(lines)
 
     def stats(self) -> dict[str, int]:
-        with self._lock:
-            self._cleanup()
-            nodes = list(self._nodes.values())
+        nodes = list(self._all().values())
         return {
             "total": len(nodes),
             "proposed": sum(1 for n in nodes if n.status == "proposed"),
@@ -167,29 +190,6 @@ class BrainStore:
             "decisions": sum(1 for n in nodes if n.node_type == "decision"),
             "sops": sum(1 for n in nodes if n.node_type == "sop"),
         }
-
-    def _cleanup(self) -> None:
-        now = time.time()
-        expired = [
-            k
-            for k, v in self._nodes.items()
-            if now - v.created_at > self._ttl_seconds and v.status != "approved"
-        ]
-        for k in expired:
-            del self._nodes[k]
-
-    def _enforce_cap(self) -> None:
-        if len(self._nodes) <= self._max_items:
-            return
-        # Drop oldest rejected/proposed first; keep approved
-        removable = sorted(
-            (n for n in self._nodes.values() if n.status != "approved"),
-            key=lambda n: n.created_at,
-        )
-        for n in removable:
-            if len(self._nodes) <= self._max_items:
-                break
-            self._nodes.pop(n.node_id, None)
 
 
 brain_store = BrainStore()

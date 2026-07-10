@@ -38,8 +38,38 @@ def handle_write_decision_canvas(
     ack()
     decision_id = body["actions"][0]["value"]
     pending = decision_store.get(decision_id)
+    # Recover from disk-backed brain if decision store missed a reload edge case
     if not pending:
-        _ephemeral(client, context, body, "That decision draft expired. Ask Cortex to rebuild it.")
+        node = brain_store.get(decision_id)
+        if node and node.markdown:
+            from agent.decision_store import PendingDecision
+
+            pending = PendingDecision(
+                decision_id=decision_id,
+                title=node.title,
+                markdown=node.markdown,
+                channel_id=node.channel_id or (context.channel_id or ""),
+                thread_ts=node.thread_ts
+                or body.get("message", {}).get("thread_ts")
+                or "",
+                user_id=node.user_id or (context.user_id or ""),
+            )
+            decision_store.put(
+                title=pending.title,
+                markdown=pending.markdown,
+                channel_id=pending.channel_id,
+                thread_ts=pending.thread_ts,
+                user_id=pending.user_id,
+                decision_id=decision_id,
+            )
+    if not pending:
+        _ephemeral(
+            client,
+            context,
+            body,
+            "That decision draft was not found. Ask Cortex again: "
+            "`Why did we kill project Gizmo?` then click Write Decision Canvas.",
+        )
         return
 
     title = f"Decision: {pending.title}"

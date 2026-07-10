@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -285,6 +286,168 @@ def is_brain_status_query(text: str) -> bool:
     return "company brain" in t or "brain know" in t or "what's in the brain" in t
 
 
+def is_people_status_query(text: str) -> bool:
+    """what is @User doing / working on / status"""
+    t = text.lower()
+    if re.search(r"<@[uw][a-z0-9]+>", text, re.I):
+        if any(
+            k in t
+            for k in (
+                "doing",
+                "working",
+                "up to",
+                "status",
+                "focus",
+                "busy",
+                "blocked",
+                "what is",
+                "what's",
+            )
+        ):
+            return True
+    # bare name: what is Eliza doing
+    if re.search(r"\bwhat(?:'s| is)\s+[A-Za-z][A-Za-z0-9._-]{1,30}\s+doing\b", t):
+        return True
+    if re.search(r"\bwhat is\s+[A-Za-z][A-Za-z0-9._-]{1,30}\s+working\b", t):
+        return True
+    return False
+
+
+def _resolve_person(deps: AgentDeps, text: str) -> tuple[str | None, str]:
+    """Return (user_id, display_name) for the person asked about."""
+    client = deps.client
+    mention = re.search(r"<@([UW][A-Z0-9]+)>", text, re.I)
+    if mention:
+        uid = mention.group(1)
+        try:
+            info = client.users_info(user=uid)
+            u = info.get("user") or {}
+            name = (
+                u.get("real_name")
+                or u.get("profile", {}).get("display_name")
+                or u.get("name")
+                or uid
+            )
+            return uid, name
+        except SlackApiError:
+            return uid, uid
+
+    # Name match against workspace users
+    m = re.search(
+        r"what(?:'s| is)\s+([A-Za-z][A-Za-z0-9._-]{1,30})\s+(?:doing|working)",
+        text,
+        re.I,
+    )
+    if not m:
+        return None, ""
+    needle = m.group(1).lower()
+    try:
+        kwargs: dict[str, Any] = {"limit": 200}
+        cursor = None
+        while True:
+            if cursor:
+                kwargs["cursor"] = cursor
+            resp = client.users_list(**kwargs)
+            for u in resp.get("members") or []:
+                if u.get("deleted") or u.get("is_bot"):
+                    continue
+                names = [
+                    (u.get("name") or "").lower(),
+                    (u.get("real_name") or "").lower(),
+                    (u.get("profile") or {}).get("display_name", "").lower(),
+                    (u.get("profile") or {}).get("real_name", "").lower(),
+                ]
+                if any(needle == n or needle in n for n in names if n):
+                    uid = u.get("id")
+                    display = u.get("real_name") or u.get("name") or uid
+                    return uid, display
+            cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
+    except SlackApiError as e:
+        logger.warning("users_list failed: %s", e.response.get("error"))
+    return None, m.group(1)
+
+
+def synthesize_person_status(deps: AgentDeps, text: str) -> PipelineResult:
+    """Stop-interrupting: summarize what a person is working on from public signals."""
+    uid, name = _resolve_person(deps, text)
+    if not uid:
+        body = (
+            f"I couldn't resolve who you mean from `{text}`.\n"
+            "Try: `what is @Eliza doing?` with a real @mention."
+        )
+        return PipelineResult(
+            text=body,
+            blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
+        )
+
+    client = deps.client
+    snippets: list[str] = []
+    # 1) RTS if available
+    hits = rts_search(deps, f"What has <@{uid}> been working on recently?")
+    for h in hits[:12]:
+        author = h.get("author_user_id") or h.get("author_name") or ""
+        content = (h.get("content") or h.get("text") or "").strip()
+        if not content:
+            continue
+        # Prefer messages from them or that @ them
+        if author == uid or uid in content or f"<@{uid}>" in content:
+            snippets.append(content[:240])
+
+    # 2) Channel history fallback — messages from that user
+    try:
+        hist = client.conversations_history(channel=deps.channel_id, limit=100)
+        for m in hist.get("messages") or []:
+            if m.get("user") == uid and (m.get("text") or "").strip():
+                snippets.append((m.get("text") or "")[:240])
+    except SlackApiError:
+        pass
+
+    # de-dupe
+    seen: set[str] = set()
+    clean: list[str] = []
+    for s in snippets:
+        key = re.sub(r"\s+", " ", s.lower())[:100]
+        if key in seen:
+            continue
+        seen.add(key)
+        # skip pure questions to cortex
+        if "why did we kill" in key or "what is" in key and "doing" in key:
+            continue
+        clean.append(re.sub(r"<@[UW][A-Z0-9]+>", "", s).strip())
+        if len(clean) >= 6:
+            break
+
+    if not clean:
+        body = (
+            f"*Status for {name}* (`<@{uid}>`)\n\n"
+            "I don't see enough *public channel* signal yet to answer without interrupting them.\n\n"
+            "*Next*\n"
+            "• Ask them in a thread, or\n"
+            "• Connect user OAuth so RTS can search more of their visible history, or\n"
+            "• Point me at a project channel (`what is @Eliza doing in #eng?`)"
+        )
+    else:
+        bullets = "\n".join(f"• {c}" for c in clean)
+        body = (
+            f"*Status for {name}* (`<@{uid}>`) — from public Slack signals "
+            f"(no DM interrupt)\n\n"
+            f"*Recent signals*\n{bullets}\n\n"
+            f"*Summary*\n"
+            f"Based on visible messages, {name} appears active on the topics above. "
+            f"I did **not** ping them.\n\n"
+            f"*Brain*\n{_brain_status_line()}\n\n"
+            f"*Next*\n"
+            f"Want a Decision Record or follow-up draft you can edit before sending?"
+        )
+
+    return PipelineResult(
+        text=body,
+        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body[:2900]}}],
+    )
+
+
 def _brain_status_line() -> str:
     stats = brain_store.stats()
     approved = brain_store.list_nodes(status="approved", limit=5)
@@ -511,6 +674,10 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
             blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
         )
 
+    # Prefer people-status over generic "what is" decision heuristics
+    if is_people_status_query(text):
+        return synthesize_person_status(deps, text)
+
     if is_decision_query(text):
         messages = rts_search(deps, text)
         if not messages:
@@ -519,12 +686,15 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
         chat, title, markdown, status, confidence = synthesize_decision_answer(
             text, messages
         )
-        did = decision_store.put(
+        # Shared id so button clicks recover from brain if process reloaded
+        shared_id = secrets.token_urlsafe(8)
+        decision_store.put(
             title=title[:80],
             markdown=markdown,
             channel_id=deps.channel_id,
             thread_ts=deps.thread_ts,
             user_id=deps.user_id,
+            decision_id=shared_id,
         )
         brain_store.put(
             node_type="decision",
@@ -535,14 +705,14 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
             user_id=deps.user_id,
             evidence_summary=text[:500],
             status="proposed",
+            node_id=shared_id,
         )
-        # Refresh brain line after propose
         chat, title, markdown, status, confidence = synthesize_decision_answer(
             text, messages
         )
         return PipelineResult(
             text=chat,
-            blocks=_decision_blocks(chat, did, title, status, confidence),
+            blocks=_decision_blocks(chat, shared_id, title, status, confidence),
         )
 
     if is_sop_query(text):

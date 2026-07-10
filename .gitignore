@@ -60,3 +60,6 @@ logs/
 .slack/apps.dev.json
 .slack/cache/
 
+# Cortex disk store (decisions / brain drafts)
+.data/
+
