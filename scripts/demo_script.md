@@ -1,45 +1,39 @@
-# Ledger — 3-minute demo script
+# Cortex — 3-minute demo script
 
-## Pre-demo (5 min)
+## Pre-demo
 
-1. Sandbox workspace with seeded history: `python scripts/seed_demo.py`
-2. User OAuth connected (App Home shows MCP green) if possible
-3. Invite `slackhack@salesforce.com` and `testing@devpost.com` to the sandbox
+1. `slack run` healthy on getledger sandbox  
+2. `python scripts/seed_demo.py` (Gizmo + onboarding)  
+3. Invite judges: `slackhack@salesforce.com`, `testing@devpost.com`
 
 ## Recording
 
 ### 0:00–0:20 — Pain
 
-Show a busy `#product` channel. Scroll. Say:
-> "New PMs ask *why did we kill Gizmo?* and get 40 threads of noise."
+> "Shared context is a second job. PromptQL raises money to leave Slack. Cortex makes Slack the brain, with permissions."
 
-### 0:20–0:50 — Invoke
+Scroll #general noise.
 
-DM Ledger or `@Ledger Why did we kill project Gizmo?`
+### 0:20–0:55 — Decision archaeology
 
-Show status: *Searching live workspace context via RTS…*
+`@Cortex Why did we kill project Gizmo?`
 
-### 0:50–1:30 — Decision card
+Show RTS status → evidence + Decision Record → **Write Decision Canvas**.
 
-Point at:
-- One-sentence decision
-- Status + confidence
-- Evidence bullets with real permalinks (click one)
+### 0:55–1:35 — Brain compounds
 
-### 1:30–2:10 — Confirm write
+Open App Home: **Approved: 1**.  
+Ask again: `What does the company brain know about Gizmo?`  
+Show it cites approved memory.
 
-Click **Write Decision Canvas**. Show Canvas with structured Decision Record.
-Mention: human confirmation, no silent writes, RTS zero-copy.
+### 1:35–2:25 — SOP from reality
 
-### 2:10–2:40 — Agency
+`@Cortex Write an SOP for engineer onboarding from how we actually do it`
 
-Optional second prompt: *What open risks remain?* or show **Post summary in thread**.
-If MCP connected: mention Slack MCP for supplementary tools.
+Show steps grounded in seed thread → **Approve → Canvas**.
 
-### 2:40–3:00 — Close
+### 2:25–3:00 — Close
 
-> "Ledger turns Slack into institutional memory with receipts — RTS for truth, Canvas for durability, human for trust."
-
-## Architecture one-liner for judges
-
-Agent shell → RTS `assistant.search.context` + thread expand → Decision Record → confirm → Canvas. MCP optional for user-scoped tools.
+App Home brain map (decisions + SOPs).  
+Privacy line: RTS zero-copy, human approval only.  
+> "You don't need a new chat OS. You need a company brain that lives where work already happens."

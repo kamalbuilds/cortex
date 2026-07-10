@@ -1,44 +1,53 @@
-# Ledger architecture
+# Cortex (Ledger) architecture
 
-## Overview
+Permission-native **company brain** agent for Slack.
 
-Ledger is a Slack-native **decision archaeology** agent.
-It answers institutional “why” questions with permission-scoped evidence, then stages a durable Decision Record for human-confirmed Canvas write.
+## Product bar
 
-## Components
+| Capability | How |
+|------------|-----|
+| Ask anything with live context | RTS `assistant.search.context` + thread expand |
+| Compounding memory | Propose nodes → human Approve → Canvas + brain |
+| SOPs from reality | RTS practice → `draft_and_propose_sop` |
+| Decision archaeology | Structured Decision Record + Canvas |
+| External tools | Optional Slack MCP when user OAuth connected |
 
-| Component | Role |
-|-----------|------|
-| Bolt app (`app.py`) | Socket Mode entry, event routing |
-| OpenAI Agents SDK (`agent/agent.py`) | Reasoning loop + tool calling |
-| RTS tools (`agent/tools/rts_search.py`) | `assistant.search.context`, thread expand |
-| Decision staging (`agent/tools/decision_canvas.py`) | Structured record + confirm buttons |
-| Confirm actions (`listeners/actions/decision_actions.py`) | Canvas write / post / discard |
-| Slack MCP (optional) | User-token tools when OAuth connected |
-| App Home | Status, onboarding, privacy notes |
+## Stack
 
-## Data flow
+```text
+User DM / @mention
+        │
+        ▼
+┌────────────────────────────┐
+│  Cortex agent (OpenAI Agents SDK)
+│  model via OpenRouter free tier
+└────────────┬───────────────┘
+     ┌───────┼────────────┬──────────────┐
+     ▼       ▼            ▼              ▼
+  list_   RTS search   propose_     draft SOP
+  brain   + expand     brain node
+     │                      │
+     │                      ▼
+     │              Human Approve / Reject
+     │                      │
+     │                      ▼
+     │                 Slack Canvas
+     │                 + approved brain_store
+     └──────── cite on next question ────────┘
+```
 
-1. User DMs or `@mentions` Ledger with a decision question.
-2. Agent reacts, then calls **RTS** with a natural-language query.
-3. Agent expands top threads via `conversations.replies`.
-4. Agent synthesizes Decision / Status / Evidence / Dissent / Risks / Confidence.
-5. Agent calls `stage_decision_record` → in-thread Block Kit buttons.
-6. User clicks **Write Decision Canvas** → `conversations.canvases.create` (or fallback post).
+## Privacy
 
-## Security & privacy
+- RTS is query-scoped; no bulk workspace export
+- Pending drafts are in-memory with TTL
+- Only human-approved content becomes durable memory
 
-- RTS respects user/bot permissions; private content needs user OAuth scopes.
-- No bulk workspace export; no training on retrieved messages.
-- Pending drafts live in memory with TTL; not a second copy of the workspace.
-- Write actions require explicit human confirmation.
+## Hackathon tech mapping
 
-## Tech requirements mapping (hackathon)
-
-1. **Slack AI capabilities** — agent view, streaming, suggested prompts, App Home  
-2. **MCP server integration** — Slack MCP when `user_token` present  
-3. **Real-Time Search API** — first-class `search_workspace_context` tool  
+1. **Slack AI / Agent** — agent view, streaming, App Home, suggested prompts  
+2. **RTS API** — first-class retrieval tools  
+3. **MCP** — Slack MCP when user token present  
 
 ## Demo dependency
 
-Seed script posts a multi-message “Project Gizmo” trail so RTS has something real to retrieve in an empty sandbox.
+`scripts/seed_demo.py` posts Project Gizmo + engineer onboarding trails so RTS has real evidence.

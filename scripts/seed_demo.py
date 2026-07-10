@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Seed a demo decision trail about Project Gizmo for Ledger demos.
+"""Seed demo trails for Cortex: Project Gizmo decision + engineer onboarding SOP.
 
 Usage:
   export SLACK_BOT_TOKEN=xoxb-...
-  export SEED_CHANNEL_ID=C...
+  export SEED_CHANNEL_ID=C...   # optional; defaults to #general via team_id list
+  export SEED_TEAM_ID=T0BGHG31V7U
   python scripts/seed_demo.py
-
-The bot must be in the channel (invite @Ledger first).
-Messages create searchable history for: "Why did we kill project Gizmo?"
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from slack_sdk.errors import SlackApiError
 
 load_dotenv()
 
-SCRIPT = [
+GIZMO = [
     (
         None,
         ":rocket: *Project Gizmo* kickoff. Goal: ship multiplayer whiteboards for enterprise by Q3.",
@@ -60,48 +58,93 @@ SCRIPT = [
     ),
 ]
 
+ONBOARDING = [
+    (
+        None,
+        ":wave: *Engineer onboarding* — writing down how we actually do day 1–5 (not the wiki fantasy version).",
+    ),
+    (
+        "thread",
+        "Day 1 checklist we always run: (1) invite to #eng + #product, (2) grant GitHub org + 1Password vault, "
+        "(3) pair with buddy for first deploy to staging, (4) schedule 30m with eng manager.",
+    ),
+    (
+        "reply",
+        "Important: *never* give production AWS on day 1. Staging only until first PR is merged.",
+    ),
+    (
+        "reply",
+        "Buddy is responsible for posting a short 'new hire intro' in #watercooler. Skip and people feel invisible.",
+    ),
+    (
+        None,
+        "Day 3–5: new hire shadows one incident channel if any, then owns a small docs PR. "
+        "Done when they can run `make test` and open a PR without asking where CI is.",
+    ),
+]
+
+
+def _post_script(client: WebClient, channel: str, script: list) -> None:
+    parent_ts = None
+    for kind, text in script:
+        if kind == "reply" and parent_ts:
+            resp = client.chat_postMessage(
+                channel=channel, text=text, thread_ts=parent_ts
+            )
+        else:
+            resp = client.chat_postMessage(channel=channel, text=text)
+            if kind == "thread":
+                parent_ts = resp["ts"]
+        print(f"  posted {resp['ts']}: {text[:55]}…")
+        time.sleep(0.35)
+
 
 def main() -> int:
     token = os.environ.get("SLACK_BOT_TOKEN")
-    channel = os.environ.get("SEED_CHANNEL_ID")
-    # Enterprise sandboxes require team_id on some Web API methods.
-    team_id = os.environ.get("SEED_TEAM_ID") or os.environ.get("SLACK_TEAM_ID")
-    if not token or not channel:
-        print("Set SLACK_BOT_TOKEN and SEED_CHANNEL_ID", file=sys.stderr)
+    if not token:
+        print("Set SLACK_BOT_TOKEN", file=sys.stderr)
         return 1
 
+    team_id = os.environ.get("SEED_TEAM_ID") or os.environ.get("SLACK_TEAM_ID")
     client = WebClient(token=token)
-    try:
-        join_kwargs = {"channel": channel}
+    channel = os.environ.get("SEED_CHANNEL_ID")
+
+    if not channel:
+        kwargs = {"types": "public_channel", "limit": 50}
         if team_id:
-            # join ignores team_id; list/create may need it in org installs
-            pass
+            kwargs["team_id"] = team_id
+        chans = client.conversations_list(**kwargs).get("channels") or []
+        for c in chans:
+            if c.get("name") == "general":
+                channel = c["id"]
+                break
+        if not channel and chans:
+            channel = chans[0]["id"]
+
+    if not channel:
+        print("No channel; set SEED_CHANNEL_ID", file=sys.stderr)
+        return 1
+
+    try:
         client.conversations_join(channel=channel)
     except SlackApiError as e:
-        if e.response.get("error") not in {"already_in_channel", "method_not_supported_for_channel_type"}:
+        if e.response.get("error") not in {
+            "already_in_channel",
+            "method_not_supported_for_channel_type",
+        }:
             print(f"join warning: {e.response.get('error')}", file=sys.stderr)
 
-    parent_ts = None
-    print(f"Seeding decision trail into {channel}…")
+    print(f"Seeding Gizmo + onboarding into {channel}…")
+    try:
+        _post_script(client, channel, GIZMO)
+        _post_script(client, channel, ONBOARDING)
+    except SlackApiError as e:
+        print(f"Failed: {e.response.get('error')}", file=sys.stderr)
+        return 1
 
-    for kind, text in SCRIPT:
-        try:
-            if kind == "reply" and parent_ts:
-                resp = client.chat_postMessage(
-                    channel=channel, text=text, thread_ts=parent_ts
-                )
-            else:
-                resp = client.chat_postMessage(channel=channel, text=text)
-                if kind == "thread":
-                    parent_ts = resp["ts"]
-            print(f"  posted {resp['ts']}: {text[:60]}…")
-            time.sleep(0.4)
-        except SlackApiError as e:
-            print(f"Failed: {e.response.get('error')}", file=sys.stderr)
-            return 1
-
-    print("\nDone. Demo prompt:")
-    print('  @Ledger Why did we kill project Gizmo?')
+    print("\nDemo prompts:")
+    print("  @Cortex Why did we kill project Gizmo?")
+    print("  @Cortex Write an SOP for engineer onboarding from how we actually do it")
     return 0
 
 
