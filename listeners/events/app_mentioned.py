@@ -9,11 +9,11 @@ from listeners.views.feedback_builder import build_feedback_blocks
 from thread_context import conversation_store
 
 LOADING = [
+    "Checking company brain…",
     "Searching live workspace context via RTS…",
-    "Expanding decision threads…",
-    "Mapping evidence and dissent…",
-    "Drafting a Decision Record…",
-    "Staging confirm actions…",
+    "Expanding threads…",
+    "Synthesizing evidence…",
+    "Staging brain / decision proposal…",
 ]
 
 
@@ -38,9 +38,10 @@ def handle_app_mentioned(
         if not cleaned_text:
             say(
                 text=(
-                    "I'm Ledger. Ask me to reconstruct a decision, for example:\n"
+                    "I'm *Cortex* (Ledger) — your company brain in Slack.\n"
                     "• Why did we kill project Gizmo?\n"
-                    "• What did we decide about pricing last week?"
+                    "• Write an SOP for engineer onboarding from how we actually do it\n"
+                    "• What is already in the company brain?"
                 ),
                 thread_ts=thread_ts,
             )

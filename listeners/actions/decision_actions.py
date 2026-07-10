@@ -8,7 +8,28 @@ from slack_bolt import Ack, BoltContext
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from agent.brain_store import brain_store
 from agent.decision_store import decision_store
+
+
+def _promote_decision_to_brain(title: str, markdown: str, canvas_id: str | None) -> None:
+    """Mark matching proposed decision brain node approved, or insert approved node."""
+    for node in brain_store.list_nodes(status="proposed", node_type="decision", limit=30):
+        if node.title == title or node.title.startswith(title[:40]):
+            brain_store.force_approve(node.node_id, canvas_id=canvas_id)
+            return
+    node = brain_store.put(
+        node_type="decision",
+        title=title,
+        markdown=markdown,
+        channel_id="",
+        thread_ts="",
+        user_id="",
+        evidence_summary="Approved via Decision Canvas write",
+        status="approved",
+    )
+    if canvas_id:
+        brain_store.force_approve(node.node_id, canvas_id=canvas_id)
 
 
 def handle_write_decision_canvas(
@@ -18,7 +39,7 @@ def handle_write_decision_canvas(
     decision_id = body["actions"][0]["value"]
     pending = decision_store.get(decision_id)
     if not pending:
-        _ephemeral(client, context, body, "That decision draft expired. Ask Ledger to rebuild it.")
+        _ephemeral(client, context, body, "That decision draft expired. Ask Cortex to rebuild it.")
         return
 
     title = f"Decision: {pending.title}"
@@ -63,12 +84,18 @@ def handle_write_decision_canvas(
                         "type": "section",
                         "text": {
                             "type": "mrkdwn",
-                            "text": f":ledger: *Decision Record (fallback)*\n```{pending.markdown[:2800]}```",
+                            "text": f":brain: *Decision Record (fallback)*\n```{pending.markdown[:2800]}```",
                         },
                     }
                 ],
             )
-            _replace_actions(client, body, f":warning: Canvas write failed (`{err}`); posted fallback record.")
+            _promote_decision_to_brain(pending.title, pending.markdown, None)
+            decision_store.pop(decision_id)
+            _replace_actions(
+                client,
+                body,
+                f":warning: Canvas write failed (`{err}`); brain updated with fallback record.",
+            )
             return
 
         canvas_id = (
@@ -86,7 +113,7 @@ def handle_write_decision_canvas(
                     "text": {
                         "type": "mrkdwn",
                         "text": (
-                            f":white_check_mark: *Decision Canvas written*\n"
+                            f":white_check_mark: *Decision Canvas written + company brain updated*\n"
                             f"*{title}*"
                             + (f"\nCanvas id: `{canvas_id}`" if canvas_id else "")
                         ),
@@ -94,8 +121,11 @@ def handle_write_decision_canvas(
                 }
             ],
         )
+        _promote_decision_to_brain(
+            pending.title, pending.markdown, str(canvas_id) if canvas_id else None
+        )
         decision_store.pop(decision_id)
-        _replace_actions(client, body, ":white_check_mark: Canvas written.")
+        _replace_actions(client, body, ":white_check_mark: Canvas written · brain approved.")
     except Exception as e:
         logger.exception("write_decision_canvas failed")
         _ephemeral(client, context, body, f"Failed to write canvas: {e}")

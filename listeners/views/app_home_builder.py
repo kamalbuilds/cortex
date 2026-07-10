@@ -1,13 +1,20 @@
+from agent.brain_store import brain_store
+
+
 def build_app_home_view(
     install_url: str | None = None, is_connected: bool = False
 ) -> dict:
-    """Build Ledger App Home Block Kit view."""
-    blocks = [
+    """Build Cortex / Ledger App Home: company brain map + status."""
+    stats = brain_store.stats()
+    approved = brain_store.list_nodes(status="approved", limit=8)
+    proposed = brain_store.list_nodes(status="proposed", limit=5)
+
+    blocks: list[dict] = [
         {
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": "Ledger — Decision Archaeology",
+                "text": "Cortex — Company Brain for Slack",
             },
         },
         {
@@ -15,73 +22,49 @@ def build_app_home_view(
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    "I reconstruct *why decisions were made* from live Slack context "
-                    "using the *Real-Time Search (RTS) API*, stage structured Decision "
-                    "Records, and write Canvases only after you confirm.\n\n"
-                    "*Try me*\n"
-                    "• DM: `Why did we kill project Gizmo?`\n"
-                    "• Channel: `@Ledger what did we decide about pricing?`\n"
-                    "• Follow up: `Show dissent and open risks`"
+                    "Permission-native institutional memory. I use *Real-Time Search* "
+                    "for live context, propose durable nodes, and only write Canvases "
+                    "after you approve.\n\n"
+                    "*Try*\n"
+                    "• `Why did we kill project Gizmo?`\n"
+                    "• `Write an SOP for engineer onboarding from how we actually do it`\n"
+                    "• `What is the company brain?`"
                 ),
             },
         },
         {"type": "divider"},
         {
             "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": (
-                    "*How Ledger works*\n"
-                    "1. *RTS search* — permission-aware, live workspace context\n"
-                    "2. *Thread expand* — full discussion trail\n"
-                    "3. *Decision Record* — decision, evidence, dissent, confidence\n"
-                    "4. *Human confirm* — Canvas write only after you click"
-                ),
-            },
+            "fields": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"*Approved*\n{stats['approved']}",
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": f"*Pending*\n{stats['proposed']}",
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": f"*Decisions*\n{stats['decisions']}",
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": f"*SOPs*\n{stats['sops']}",
+                },
+            ],
         },
         {"type": "divider"},
     ]
 
-    if is_connected:
+    if approved:
+        lines = ["*Approved brain nodes*"]
+        for n in approved:
+            lines.append(f"• `[{n.node_type}]` *{n.title}*")
         blocks.append(
             {
                 "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": ":large_green_circle: *Slack MCP connected* — search + canvas tools available via user token.",
-                },
-            }
-        )
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": "RTS tools work with bot + action_token or your connected user token. Private channels require user OAuth scopes.",
-                    }
-                ],
-            }
-        )
-    elif install_url:
-        blocks.append(
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f":red_circle: *Connect your user token for full RTS + MCP.* <{install_url}|Connect Ledger.>",
-                },
-            }
-        )
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": "Connecting enables private-channel search, Slack MCP tools, and richer decision trails.",
-                    }
-                ],
+                "text": {"type": "mrkdwn", "text": "\n".join(lines)[:2900]},
             }
         )
     else:
@@ -91,22 +74,57 @@ def build_app_home_view(
                 "text": {
                     "type": "mrkdwn",
                     "text": (
-                        ":red_circle: *User OAuth not configured in this run.* "
-                        "RTS still works for public content when action_token is present. "
-                        "See README to enable Slack MCP + private search."
+                        "*Approved brain is empty.* Ask a decision question, then "
+                        "click *Write Decision Canvas* or *Approve → Canvas*."
                     ),
                 },
             }
         )
+
+    if proposed:
+        lines = ["*Awaiting your approval*"]
+        for n in proposed:
+            lines.append(f"• `[{n.node_type}]` {n.title}")
         blocks.append(
             {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": "Hackathon tip: connect user OAuth so judges can demo private-channel archaeology.",
-                    }
-                ],
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "\n".join(lines)[:1500]},
+            }
+        )
+
+    blocks.append({"type": "divider"})
+
+    if is_connected:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": ":large_green_circle: *Slack MCP connected* — user-scoped tools available.",
+                },
+            }
+        )
+    elif install_url:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f":red_circle: *Connect user OAuth for private RTS + MCP.* <{install_url}|Connect.>",
+                },
+            }
+        )
+    else:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        ":large_yellow_circle: *User OAuth not configured in this run.* "
+                        "Public RTS + brain tools still work with action_token / bot scopes."
+                    ),
+                },
             }
         )
 
@@ -119,8 +137,9 @@ def build_app_home_view(
                     "type": "mrkdwn",
                     "text": (
                         "*Privacy*\n"
-                        "Ledger retrieves context on demand via RTS. It does not bulk-export "
-                        "workspace data or train models on your messages."
+                        "RTS is query-scoped and permission-aware. We do not bulk-export "
+                        "your workspace or train on messages. Durable memory is only what "
+                        "you explicitly approve."
                     ),
                 },
             },

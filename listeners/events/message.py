@@ -8,11 +8,11 @@ from listeners.views.feedback_builder import build_feedback_blocks
 from thread_context import conversation_store
 
 LOADING = [
+    "Checking company brain…",
     "Searching live workspace context via RTS…",
-    "Expanding decision threads…",
-    "Mapping evidence and dissent…",
-    "Drafting a Decision Record…",
-    "Staging confirm actions…",
+    "Expanding threads…",
+    "Synthesizing evidence…",
+    "Staging brain / decision proposal…",
 ]
 
 

@@ -10,15 +10,15 @@ from listeners.views.app_home_builder import build_app_home_view
 SUGGESTED_PROMPTS = [
     {
         "title": "Why did we decide X?",
-        "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations.",
+        "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations and propose a brain node.",
     },
     {
-        "title": "Latest decision on a topic",
-        "message": "What is the latest decision about pricing? Include dissent and open risks.",
+        "title": "SOP from reality",
+        "message": "Write an SOP for engineer onboarding based on how we actually onboard people in this workspace. Use RTS and propose it to the company brain.",
     },
     {
-        "title": "Rebuild a case file",
-        "message": "Build a Decision Record for the Q3 launch scope change with evidence links.",
+        "title": "Company brain status",
+        "message": "What is already in the company brain? Summarize approved decisions and SOPs, then tell me what is still missing.",
     },
 ]
 
@@ -31,7 +31,7 @@ def handle_app_home_opened(
         if event.get("tab") == "messages":
             client.assistant_threads_setSuggestedPrompts(
                 channel_id=event["channel"],
-                title="What decision should we reconstruct?",
+                title="What should the company brain do?",
                 prompts=SUGGESTED_PROMPTS,
             )
             return

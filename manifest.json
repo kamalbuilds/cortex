@@ -1,24 +1,24 @@
 {
   "display_information": {
-    "name": "Ledger",
-    "description": "Decision archaeology for Slack. Reconstructs why decisions were made via Real-Time Search and stages Decision Records.",
+    "name": "Cortex (Ledger)",
+    "description": "Permission-native company brain for Slack. RTS context, human-approved memory, SOPs, and Decision Records.",
     "background_color": "#1a1d21"
   },
   "features": {
     "agent_view": {
-      "agent_description": "I reconstruct why decisions were made from live Slack context. Ask me about past decisions, dissent, and open risks — I cite real threads.",
+      "agent_description": "Company brain for Slack. I reconstruct decisions, draft SOPs from reality, and compound approved memory into Canvases.",
       "suggested_prompts": [
         {
           "title": "Why did we decide X?",
-          "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations."
+          "message": "Why did we kill project Gizmo? Reconstruct the decision trail with citations and propose a brain node."
         },
         {
-          "title": "Latest decision",
-          "message": "What is the latest decision about pricing? Include dissent and open risks."
+          "title": "SOP from reality",
+          "message": "Write an SOP for engineer onboarding based on how we actually onboard in this workspace."
         },
         {
-          "title": "Case file",
-          "message": "Build a Decision Record for the Q3 launch scope change with evidence links."
+          "title": "Company brain",
+          "message": "What is already in the company brain? Summarize approved decisions and SOPs."
         }
       ]
     },
@@ -28,7 +28,7 @@
       "messages_tab_read_only_enabled": false
     },
     "bot_user": {
-      "display_name": "Ledger",
+      "display_name": "Cortex",
       "always_online": true
     }
   },
