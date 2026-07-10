@@ -2,9 +2,12 @@ import asyncio
 import logging
 import os
 
-from agents import Agent, Runner, set_default_openai_client
+from agents import Agent, Runner, set_default_openai_client, set_tracing_disabled
 from agents.mcp import MCPServerStreamableHttp
 from openai import AsyncOpenAI
+
+# OpenRouter keys are not valid for OpenAI's tracing exporter (non-fatal 401 noise).
+set_tracing_disabled(True)
 
 from agent.deps import AgentDeps
 from agent.tools import (
