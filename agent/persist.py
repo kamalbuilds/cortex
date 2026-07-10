@@ -12,25 +12,30 @@ _LOCK = threading.Lock()
 
 # Prefer project-local data; fall back to /tmp for sandbox edge cases.
 _DEFAULT = Path(__file__).resolve().parent.parent / ".data" / "cortex_store.json"
-STORE_PATH = Path(os.environ.get("CORTEX_STORE_PATH", str(_DEFAULT)))
+
+
+def store_path() -> Path:
+    return Path(os.environ.get("CORTEX_STORE_PATH", str(_DEFAULT)))
 
 
 def load_store() -> dict[str, Any]:
+    path = store_path()
     with _LOCK:
-        if not STORE_PATH.exists():
+        if not path.exists():
             return {"decisions": {}, "brain": {}}
         try:
-            return json.loads(STORE_PATH.read_text())
+            return json.loads(path.read_text())
         except Exception:
             return {"decisions": {}, "brain": {}}
 
 
 def save_store(data: dict[str, Any]) -> None:
+    path = store_path()
     with _LOCK:
-        STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = STORE_PATH.with_suffix(".tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2))
-        tmp.replace(STORE_PATH)
+        tmp.replace(path)
 
 
 def update_section(section: str, mutator) -> None:
