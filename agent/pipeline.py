@@ -343,6 +343,9 @@ def _resolve_person(deps: AgentDeps, text: str) -> tuple[str | None, str]:
     needle = m.group(1).lower()
     try:
         kwargs: dict[str, Any] = {"limit": 200}
+        # Enterprise Grid sandboxes often need team_id for workspace-scoped lists
+        if deps.team_id and not str(deps.team_id).startswith("E"):
+            kwargs["team_id"] = deps.team_id
         cursor = None
         while True:
             if cursor:
