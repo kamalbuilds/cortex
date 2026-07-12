@@ -9,6 +9,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from agent.brain_store import brain_store
+from listeners.views.app_home_builder import build_app_home_view
 
 
 def handle_approve_brain_node(
@@ -121,6 +122,72 @@ def handle_reject_brain_node(
     except Exception as e:
         logger.exception("reject_brain_node UI update failed")
         _ephemeral(client, context, body, f"Rejected; UI update failed: {e}")
+
+
+def handle_export_brain(
+    ack: Ack, body: dict, client: WebClient, context: BoltContext, logger: Logger
+):
+    """App Home control: DM the requester a text export of the company brain."""
+    ack()
+    user = context.user_id or body.get("user", {}).get("id")
+    approved = brain_store.list_nodes(status="approved", limit=500)
+    proposed = brain_store.list_nodes(status="proposed", limit=500)
+
+    lines = ["*Company brain export*", ""]
+    if approved:
+        lines.append(f"*Approved ({len(approved)})*")
+        for n in approved:
+            lines.append(f"- [{n.node_type}] {n.title} (`{n.node_id}`)")
+    else:
+        lines.append("_No approved nodes yet._")
+    lines.append("")
+    if proposed:
+        lines.append(f"*Pending approval ({len(proposed)})*")
+        for n in proposed:
+            lines.append(f"- [{n.node_type}] {n.title} (`{n.node_id}`)")
+    else:
+        lines.append("_Nothing pending approval._")
+
+    text = "\n".join(lines)[:3900]
+    try:
+        if user:
+            client.chat_postMessage(channel=user, text=text)
+        else:
+            logger.warning("export_brain: no user id in context or body")
+    except Exception as e:
+        logger.exception("export_brain failed")
+        _ephemeral(client, context, body, f"Export failed: {e}")
+
+
+def handle_clear_brain(
+    ack: Ack, body: dict, client: WebClient, context: BoltContext, logger: Logger
+):
+    """App Home control: reject every approved/proposed node (soft clear, auditable)."""
+    ack()
+    user = context.user_id or body.get("user", {}).get("id")
+    nodes = brain_store.list_nodes(
+        status="approved", limit=500
+    ) + brain_store.list_nodes(status="proposed", limit=500)
+
+    cleared = 0
+    for n in nodes:
+        if brain_store.reject(n.node_id):
+            cleared += 1
+
+    try:
+        if user:
+            client.chat_postMessage(
+                channel=user,
+                text=(
+                    f"Cleared {cleared} brain node(s). They are marked rejected, "
+                    "not deleted, and can be recovered by node id if needed."
+                ),
+            )
+            view = build_app_home_view()
+            client.views_publish(user_id=user, view=view)
+    except Exception as e:
+        logger.exception("clear_brain failed")
+        _ephemeral(client, context, body, f"Clear failed: {e}")
 
 
 def _ephemeral(client: WebClient, context: BoltContext, body: dict, text: str) -> None:

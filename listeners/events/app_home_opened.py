@@ -14,7 +14,7 @@ SUGGESTED_PROMPTS = [
     },
     {
         "title": "Stop interrupting",
-        "message": "What is Eliza doing? Summarize from public work signals only — do not ping her.",
+        "message": "What is Eliza doing? Summarize from public work signals only, do not ping her.",
     },
     {
         "title": "Multiplayer build",
