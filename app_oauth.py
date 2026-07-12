@@ -12,6 +12,7 @@ from slack_sdk import WebClient
 from slack_sdk.oauth.installation_store import FileInstallationStore
 from slack_sdk.oauth.state_store import FileOAuthStateStore
 
+from agent.health import run_startup_health_check_safely
 from listeners import register_listeners
 
 load_dotenv(dotenv_path=".env", override=False)
@@ -113,6 +114,8 @@ app = App(
     ),
     oauth_settings=oauth_settings,
 )
+
+run_startup_health_check_safely(app.client)
 
 register_listeners(app)
 

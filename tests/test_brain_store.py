@@ -1,6 +1,5 @@
 import os
 import uuid
-from pathlib import Path
 
 os.environ["CORTEX_STORE_PATH"] = f"/tmp/cortex_brain_{uuid.uuid4().hex}.json"
 

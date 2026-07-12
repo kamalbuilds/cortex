@@ -69,6 +69,53 @@ The `openai` Python package is the **API client dialect**; models run on **OpenR
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md). Demo script: [scripts/demo_script.md](./scripts/demo_script.md).
 
+## Local dev / public URL
+
+`manifest.json` ships with placeholder `https://YOUR_PUBLIC_URL` values for
+`redirect_urls`, `event_subscriptions.request_url`, and
+`interactivity.request_url`. Replace them with your own public tunnel (ngrok,
+Cloudflare Tunnel, a deployed host, etc.) before running `slack manifest
+update` or installing the app from this manifest. Socket Mode (`python
+app.py`) does not need a public URL at all; only the OAuth flow in
+`app_oauth.py` does.
+
+## Limitations & data handling
+
+Cortex persists two kinds of institutional memory to a single local JSON
+file, not to a database or external service:
+
+- **Decision drafts** (`agent/decision_store.py`): staged Decision Records
+  before a human approves them.
+- **Company brain nodes** (`agent/brain_store.py`): proposed and approved
+  decisions/SOPs/facts/risks/commitments.
+
+Both are read/written through `agent/persist.py`, which stores everything in
+one file at:
+
+```
+<repo>/.data/cortex_store.json
+```
+
+Override the location with the `CORTEX_STORE_PATH` environment variable
+(tests do this to keep runs isolated). The file is gitignored by default.
+
+To clear all local state (drafts and approved brain nodes):
+
+```bash
+rm -f .data/cortex_store.json
+# or, if CORTEX_STORE_PATH is set:
+rm -f "$CORTEX_STORE_PATH"
+```
+
+OAuth installation state (`FileInstallationStore` / `FileOAuthStateStore`,
+used only by `app_oauth.py`) lives separately under `./data/installations`
+and `./data/states` and can be cleared the same way (`rm -rf ./data`).
+
+Nothing here is sent anywhere except the LLM calls made through OpenRouter
+(or OpenAI-compatible endpoints) for generating answers, and the Slack API
+calls needed to search, read, and write within the workspace's granted
+scopes.
+
 ## Tests
 
 ```bash

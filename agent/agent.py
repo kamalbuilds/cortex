@@ -9,8 +9,8 @@ from openai import AsyncOpenAI
 # OpenRouter keys are not valid for OpenAI's tracing exporter (non-fatal 401 noise).
 set_tracing_disabled(True)
 
-from agent.deps import AgentDeps
-from agent.tools import (
+from agent.deps import AgentDeps  # noqa: E402
+from agent.tools import (  # noqa: E402
     add_emoji_reaction,
     check_search_capabilities,
     draft_and_propose_sop,

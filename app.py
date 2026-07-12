@@ -6,6 +6,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 
+from agent.health import run_startup_health_check_safely
 from listeners import register_listeners
 
 load_dotenv(dotenv_path=".env", override=False)
@@ -19,6 +20,8 @@ app = App(
         token=os.environ.get("SLACK_BOT_TOKEN"),
     ),
 )
+
+run_startup_health_check_safely(app.client)
 
 register_listeners(app)
 
