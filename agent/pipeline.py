@@ -284,7 +284,7 @@ def _evidence_bullets(messages: list[dict[str, Any]], limit: int = 6) -> str:
             lines.append(f"• <{link}|{author} in #{ch}> — {content}")
         else:
             lines.append(f"• *{author}* in #{ch} — {content} (no permalink)")
-    return "\n".join(lines) if lines else "• Limited channel evidence found; decision is provisional."
+    return "\n".join(lines) if lines else "• No matching Slack messages found."
 
 
 def _joined_text(messages: list[dict[str, Any]]) -> str:
@@ -788,6 +788,7 @@ def synthesize_decision_answer(
         title = "Insufficient evidence"
         status = "insufficient"
         confidence = "insufficient — no substantive evidence retrieved"
+        evidence = "• No matching Slack messages found for this question."
         decision = (
             "I couldn't find matching Slack evidence for this question, so I'm not "
             "going to invent a decision, owners, or a date."
