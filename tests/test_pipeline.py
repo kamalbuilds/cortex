@@ -5,6 +5,8 @@ from agent.pipeline import (
     is_sop_query,
     synthesize_decision_answer,
 )
+from agent.deps import AgentDeps
+from slack_sdk.errors import SlackApiError
 
 
 from agent.pipeline import is_people_status_query
@@ -84,3 +86,180 @@ def test_synthesize_gizmo():
     assert "kill" in chat.lower()
     assert "Decision Record" in md
     assert status == "decided"
+
+
+# --- P0: evidence gate ---------------------------------------------------
+
+
+def test_decision_insufficient_evidence_no_fabrication():
+    """Empty retrieval + a Gizmo question must NOT produce the canned decision."""
+    chat, title, md, status, confidence = synthesize_decision_answer(
+        "Why did we kill project Gizmo?", []
+    )
+    assert status != "decided"
+    assert "insufficient" in status.lower()
+    assert "high" not in confidence.lower()
+    assert "Kill Project Gizmo" not in title
+    assert "Product + eng leads" not in md
+    assert "no matching" in chat.lower() or "couldn't find" in chat.lower()
+
+
+def test_decision_gizmo_with_strong_evidence_stays_confident():
+    """Gizmo question WITH real kill evidence still produces the confident decision."""
+    messages = [
+        {
+            "author_name": "PM",
+            "channel_name": "general",
+            "content": "Decision: we are killing Project Gizmo after the beta review",
+            "permalink": "https://example.slack.com/archives/C1/p1",
+        },
+        {
+            "author_name": "Leadership",
+            "channel_name": "general",
+            "content": "Confirmed, Gizmo is cancelled and the team reassigns to reliability",
+            "permalink": "https://example.slack.com/archives/C1/p2",
+        },
+    ]
+    chat, title, md, status, confidence = synthesize_decision_answer(
+        "Why did we kill Gizmo?", messages
+    )
+    assert title == "Kill Project Gizmo"
+    assert status == "decided"
+    assert "high" in confidence.lower()
+
+
+class _FakeHistoryClient:
+    """Minimal WebClient double for history_fallback + permalink tests."""
+
+    def __init__(self):
+        self.permalink_calls: list[str] = []
+
+    def conversations_history(self, channel, limit):
+        return {
+            "messages": [
+                {
+                    "ts": "100.1",
+                    "user": "U1",
+                    "text": "Decision: we are killing Project Gizmo after review",
+                },
+                {
+                    "ts": "100.2",
+                    "user": "U2",
+                    "text": "Gizmo kill confirmed, reassigning the team now",
+                },
+            ]
+        }
+
+    def conversations_replies(self, channel, ts, limit):
+        return {"messages": []}
+
+    def chat_getPermalink(self, channel, message_ts):
+        self.permalink_calls.append(message_ts)
+        if message_ts == "100.1":
+            return {
+                "ok": True,
+                "permalink": "https://example.slack.com/archives/C1/p100_1",
+            }
+        raise SlackApiError("no permalink", {"ok": False, "error": "message_not_found"})
+
+
+def test_history_fallback_fills_permalink_and_labels_missing():
+    from agent.pipeline import _evidence_bullets, history_fallback
+
+    client = _FakeHistoryClient()
+    deps = AgentDeps(
+        client=client,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts="",
+        message_ts="1",
+    )
+    messages = history_fallback(deps, "gizmo decision kill")
+    by_ts = {m["message_ts"]: m for m in messages}
+
+    assert by_ts["100.1"]["permalink"] == "https://example.slack.com/archives/C1/p100_1"
+    assert by_ts["100.2"]["permalink"] == ""
+    assert all(m["source"] == "history" for m in messages)
+
+    bullets = _evidence_bullets(list(by_ts.values()))
+    assert "(no permalink)" in bullets
+
+
+# --- P1: four deterministic workflows -------------------------------------
+
+
+class _EmptyClient:
+    """WebClient double that always returns zero evidence."""
+
+    def conversations_history(self, channel, limit):
+        return {"messages": []}
+
+    def conversations_replies(self, channel, ts, limit):
+        return {"messages": []}
+
+
+def _empty_deps(thread_ts: str = "") -> AgentDeps:
+    return AgentDeps(
+        client=_EmptyClient(),
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=thread_ts,
+        message_ts="1",
+    )
+
+
+def test_new_workflow_classifiers():
+    from agent.pipeline import (
+        is_action_item_query,
+        is_change_digest_query,
+        is_commitment_tracker_query,
+        is_risk_register_query,
+    )
+
+    assert is_risk_register_query("what risks are we carrying?")
+    assert is_commitment_tracker_query("what did we commit to this week?")
+    assert is_action_item_query("extract action items from this thread")
+    assert is_change_digest_query("what changed since yesterday?")
+    assert not is_risk_register_query("Why did we kill project Gizmo?")
+    assert not is_commitment_tracker_query("Why did we kill project Gizmo?")
+
+
+def test_risk_register_no_fabrication_when_evidence_empty():
+    from agent.pipeline import synthesize_risk_register
+
+    result = synthesize_risk_register(_empty_deps(), "what risks are we carrying?")
+    assert result.blocks
+    assert "invent" in result.text.lower()
+    assert "| risk |" not in result.text.lower()
+
+
+def test_commitment_tracker_no_fabrication_when_evidence_empty():
+    from agent.pipeline import synthesize_commitment_tracker
+
+    result = synthesize_commitment_tracker(
+        _empty_deps(), "what did we commit to this week?"
+    )
+    assert result.blocks
+    assert "invent" in result.text.lower()
+    assert "| who |" not in result.text.lower()
+
+
+def test_action_items_no_fabrication_when_evidence_empty():
+    from agent.pipeline import synthesize_action_items
+
+    # thread_ts present -> scopes to conversations_replies, which is empty
+    result = synthesize_action_items(
+        _empty_deps(thread_ts="100.1"), "extract action items from this thread"
+    )
+    assert result.blocks
+    assert "invent" in result.text.lower()
+    assert "| task |" not in result.text.lower()
+
+
+def test_change_digest_no_fabrication_when_evidence_empty():
+    from agent.pipeline import synthesize_change_digest
+
+    result = synthesize_change_digest(_empty_deps(), "what changed since yesterday?")
+    assert result.blocks
+    assert "invent" in result.text.lower()
+    assert "*decisions*" not in result.text.lower()
