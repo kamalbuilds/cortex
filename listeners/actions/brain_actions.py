@@ -11,6 +11,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from agent.brain_store import brain_store
+from agent.canvas_md import to_canvas_markdown
 from listeners.views.app_home_builder import build_app_home_view
 
 
@@ -18,9 +19,11 @@ def _create_canvas(client: WebClient, channel_id: str, title: str, markdown: str
     """Create a Canvas, preferring the channel-scoped endpoint.
 
     Returns the raw Slack API response (which may have ``ok: False``). Raises
-    only if both the channel-scoped and generic endpoints raise -- callers
-    treat that as a genuine, critical failure.
+    only if both the channel-scoped and generic endpoints raise, which callers
+    treat as a genuine, critical failure. Slack mrkdwn in ``markdown`` is
+    normalized to standard Markdown so the Canvas renders links and bold.
     """
+    markdown = to_canvas_markdown(markdown)
     try:
         return client.api_call(
             "conversations.canvases.create",
