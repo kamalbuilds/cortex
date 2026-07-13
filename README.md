@@ -55,7 +55,7 @@ slack login
 slack run -w getledger -f --org-workspace-grant all
 ```
 
-Seed demo history:
+Seed demo history (see [Demo (90 seconds)](#demo-90-seconds) below for the full clear-then-seed judge script):
 
 ```bash
 export SLACK_BOT_TOKEN=xoxb-...
@@ -74,6 +74,30 @@ Try these prompts:
 @Cortex What changed since yesterday?
 @Cortex What is already in the company brain?
 ```
+
+## Demo (90 seconds)
+
+Reset local state, seed the workspace, then run the judge script below.
+
+```bash
+# 1. Reset local brain/decision state (asks for confirmation; add --yes to skip)
+./.venv/bin/python scripts/clear_brain.py --yes
+
+# 2. Seed a tight, scripted workspace into a real Slack channel
+export SLACK_BOT_TOKEN=xoxb-...
+export SEED_CHANNEL_ID=C...
+./.venv/bin/python scripts/seed_demo.py
+```
+
+`seed_demo.py` posts real messages with `chat.postMessage` into `SEED_CHANNEL_ID`: a Gizmo decision thread (leadership kills the project, with rationale and a design dissent reply), an engineer onboarding SOP thread, and a risk register thread with three risks and named owners. Each message is tagged `[demo seed]` and the run prints every posted message's permalink so you can jump straight to the source in Slack.
+
+Judge script, five steps:
+
+1. Ask `@Cortex Why did we kill project Gizmo?` and Cortex answers with a cited Decision Record built only from the seeded thread evidence.
+2. Ask `@Cortex Why did we kill project Nova?` (a project that was never seeded) and Cortex refuses to fabricate a decision instead of inventing one.
+3. Click **Write Decision Canvas** on the Gizmo answer and a real Canvas appears in the channel.
+4. Open App Home and the Approved count increments by one, reflecting the new brain node.
+5. Re-ask `@Cortex Why did we kill project Gizmo?` and the answer now cites the approved company-brain memory instead of only channel history.
 
 ## Environment
 

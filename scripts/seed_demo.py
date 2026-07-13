@@ -3,9 +3,14 @@
 
 Usage:
   export SLACK_BOT_TOKEN=xoxb-...
-  export SEED_CHANNEL_ID=C...   # optional; defaults to #general via team_id list
+  export SEED_CHANNEL_ID=C...   # recommended; defaults to #general via team_id list
   export SEED_TEAM_ID=T0BGHG31V7U
   python scripts/seed_demo.py
+
+Every message is prefixed "[demo seed]" and tagged with a run id so repeated
+runs are distinguishable in the channel instead of blending into one blob.
+Before a demo, run scripts/clear_brain.py to reset local brain/decision
+state; this script only posts to Slack, it never touches the local store.
 """
 
 from __future__ import annotations
@@ -13,12 +18,15 @@ from __future__ import annotations
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 load_dotenv()
+
+SEED_TAG = "[demo seed]"
 
 GIZMO = [
     (
@@ -91,19 +99,19 @@ RISK_REGISTER = [
     ),
     (
         "thread",
-        "Risk: vendor lock-in on the new search provider. Exposure is high if export tooling slips before enterprise rollout.",
+        "Risk: vendor lock-in on the new search provider. Exposure is high if export tooling slips before enterprise rollout. Owner: Theo, severity high.",
     ),
     (
         "reply",
-        "Concern: support coverage is thin next week. If Edge rollout has an outage, response time will miss our customer SLA.",
+        "Risk: support coverage is thin next week. If Edge rollout has an outage, response time will miss our customer SLA. Owner: Jules, severity medium.",
     ),
     (
         "reply",
-        "Blocker: migration rollback runbook is incomplete. Owner is Mira, severity high until staging replay passes.",
+        "Risk: migration rollback runbook is incomplete. Owner: Mira, severity high until staging replay passes.",
     ),
     (
         None,
-        "Risk follow-up: technical debt in billing webhooks could trigger duplicate invoices during launch. Owner: finance eng.",
+        "Risk follow-up: technical debt in billing webhooks could trigger duplicate invoices during launch. Owner: finance eng (Priya), severity medium.",
     ),
 ]
 
@@ -177,28 +185,67 @@ CHANGE_DIGEST = [
 ]
 
 
-def _post_script(client: WebClient, channel: str, script: list) -> None:
-    """Post demo history. Prefixed so humans don't confuse seed with agent answers."""
+NAMED_SCRIPTS = [
+    ("Gizmo decision thread", GIZMO),
+    ("Engineer onboarding SOP thread", ONBOARDING),
+    ("Risk register thread", RISK_REGISTER),
+    ("Commitments thread", COMMITMENTS),
+    ("Action items thread", ACTION_ITEMS),
+    ("Change digest thread", CHANGE_DIGEST),
+]
+
+
+def _post_script(
+    client: WebClient, channel: str, script: list, run_id: str
+) -> list[dict]:
+    """Post one seed thread. Returns per-message records (ts, permalink, text)."""
     parent_ts = None
+    posted: list[dict] = []
     for kind, text in script:
-        body = f"[demo seed] {text}"
+        body = f"{SEED_TAG} {text}"
         kwargs = {"channel": channel, "text": body}
-        # Appear as distinct demo personas when scope allows (chat:write.customize)
-        kwargs["username"] = "Demo Teammate"
+        # Appear as a distinct demo persona when scope allows (chat:write.customize)
+        kwargs["username"] = f"Demo Teammate ({run_id})"
         kwargs["icon_emoji"] = ":bust_in_silhouette:"
         if kind == "reply" and parent_ts:
             kwargs["thread_ts"] = parent_ts
         try:
             resp = client.chat_postMessage(**kwargs)
         except SlackApiError:
-            # Fallback without customize
+            # Fallback without customize (chat:write.customize scope missing)
             kwargs.pop("username", None)
             kwargs.pop("icon_emoji", None)
             resp = client.chat_postMessage(**kwargs)
         if kind == "thread":
             parent_ts = resp["ts"]
-        print(f"  posted {resp['ts']}: {text[:55]}...")
+        ts = resp["ts"]
+        permalink = None
+        try:
+            perma_resp = client.chat_getPermalink(channel=channel, message_ts=ts)
+            permalink = perma_resp.get("permalink")
+        except SlackApiError as e:
+            print(
+                f"  (permalink lookup failed for {ts}: {e.response.get('error')})",
+                file=sys.stderr,
+            )
+        posted.append({"ts": ts, "permalink": permalink, "text": text})
+        print(f"  posted {ts}: {text[:55]}...")
         time.sleep(0.35)
+    return posted
+
+
+def _existing_seed_count(client: WebClient, channel: str) -> int:
+    """Best-effort count of prior [demo seed] messages already in the channel.
+
+    Used only to warn about re-runs; never blocks or dedupes automatically
+    since Slack has no unique-message constraint to key off.
+    """
+    try:
+        history = client.conversations_history(channel=channel, limit=200)
+    except SlackApiError:
+        return 0
+    messages = history.get("messages") or []
+    return sum(1 for m in messages if SEED_TAG in (m.get("text") or ""))
 
 
 def main() -> int:
@@ -212,6 +259,11 @@ def main() -> int:
     channel = os.environ.get("SEED_CHANNEL_ID")
 
     if not channel:
+        print(
+            "SEED_CHANNEL_ID not set; falling back to auto-detected #general. "
+            "Set SEED_CHANNEL_ID for a deterministic demo channel.",
+            file=sys.stderr,
+        )
         kwargs = {"types": "public_channel", "limit": 50}
         if team_id:
             kwargs["team_id"] = team_id
@@ -236,17 +288,34 @@ def main() -> int:
         }:
             print(f"join warning: {e.response.get('error')}", file=sys.stderr)
 
-    print(f"Seeding Cortex workflow evidence into {channel}...")
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+    existing = _existing_seed_count(client, channel)
+    if existing:
+        print(
+            f"Found {existing} existing {SEED_TAG} message(s) already in {channel} "
+            f"from a previous run. This run posts a fresh labeled set (run {run_id}); "
+            "run scripts/clear_brain.py first to reset local brain state, and "
+            "manually delete old seed messages in Slack if you want a pristine channel."
+        )
+
+    print(f"Seeding Cortex workflow evidence into {channel} (run {run_id})...")
+    results: dict[str, list[dict]] = {}
     try:
-        _post_script(client, channel, GIZMO)
-        _post_script(client, channel, ONBOARDING)
-        _post_script(client, channel, RISK_REGISTER)
-        _post_script(client, channel, COMMITMENTS)
-        _post_script(client, channel, ACTION_ITEMS)
-        _post_script(client, channel, CHANGE_DIGEST)
+        for label, script in NAMED_SCRIPTS:
+            print(f"-- {label} --")
+            results[label] = _post_script(client, channel, script, run_id)
     except SlackApiError as e:
         print(f"Failed: {e.response.get('error')}", file=sys.stderr)
         return 1
+
+    total = sum(len(v) for v in results.values())
+    print(f"\nPosted {total} message(s) in run {run_id}:")
+    for label, records in results.items():
+        print(f"\n{label}:")
+        for r in records:
+            link = r["permalink"] or "(no permalink; check chat:write.customize/permalink scopes)"
+            print(f"  {link}\n    {r['text'][:80]}")
 
     print("\nDemo prompts:")
     print("  @Cortex Why did we kill project Gizmo?")
