@@ -784,6 +784,105 @@ def _brain_status_line() -> str:
     return "\n".join(parts)
 
 
+_MATCH_STOPWORDS = {
+    "why",
+    "did",
+    "the",
+    "and",
+    "for",
+    "what",
+    "how",
+    "from",
+    "with",
+    "project",
+    "about",
+    "does",
+    "who",
+    "when",
+    "where",
+    "will",
+    "have",
+    "has",
+    "are",
+    "were",
+    "was",
+    "that",
+    "this",
+    "these",
+    "those",
+    "kill",
+    "decision",
+}
+
+
+def _tokenize_for_match(text: str) -> set[str]:
+    return {
+        w.lower()
+        for w in re.findall(r"[A-Za-z0-9]{3,}", text or "")
+        if w.lower() not in _MATCH_STOPWORDS
+    }
+
+
+def _matching_approved_nodes(
+    query: str, node_type: str | None = None, limit: int = 3
+) -> list[Any]:
+    """Deterministic keyword-overlap match against approved company-brain nodes.
+
+    This is the compounding-memory proof: once a human approves a decision or SOP
+    into the brain, the next matching question should surface and cite that
+    approved memory — even with zero fresh Slack evidence retrieved. Pure
+    keyword overlap over title/markdown/evidence_summary, no LLM, so matches are
+    reproducible and auditable like the rest of the evidence gate.
+    """
+    q_tokens = _tokenize_for_match(query)
+    if not q_tokens:
+        return []
+    candidates = brain_store.list_nodes(status="approved", node_type=node_type, limit=100)
+    scored: list[tuple[int, Any]] = []
+    for node in candidates:
+        blob = " ".join(
+            [node.title or "", node.markdown or "", node.evidence_summary or ""]
+        )
+        overlap = len(q_tokens & _tokenize_for_match(blob))
+        if overlap > 0:
+            scored.append((overlap, node))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [node for _, node in scored[:limit]]
+
+
+def _approved_node_summary(node: Any, limit: int = 300) -> str:
+    """One-line, human-readable summary of an approved brain node."""
+    text = (node.evidence_summary or "").strip()
+    if not text:
+        for line in (node.markdown or "").splitlines():
+            candidate = line.strip().lstrip("#").strip()
+            if candidate:
+                text = candidate
+                break
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text or node.title
+
+
+def _approved_brain_citation(nodes: list[Any]) -> str:
+    """Render a prominent, cited "From company brain (approved)" section.
+
+    Only ever called with real approved nodes returned by
+    `_matching_approved_nodes` — never fabricated, so this stays inside the P0
+    evidence gate (a real approved node is itself valid evidence).
+    """
+    if not nodes:
+        return ""
+    node = nodes[0]
+    summary = _approved_node_summary(node)
+    if node.canvas_id:
+        cite = f"*[approved]* {node.title} _(canvas `{node.canvas_id}`)_"
+    else:
+        cite = f"*[approved]* {node.title}"
+    return f"*From company brain (approved)*\n{cite}\n{summary}"
+
+
 def synthesize_decision_answer(
     user_text: str, messages: list[dict[str, Any]]
 ) -> tuple[str, str, str, str, str]:
@@ -792,15 +891,37 @@ def synthesize_decision_answer(
     Evidence gate: confidence and the canned Gizmo branch are driven ONLY by the
     retrieved `messages` blob, never by `user_text`. If retrieval came back empty
     (or all weak), this returns an honest "insufficient evidence" answer instead
-    of a fabricated decision.
+    of a fabricated decision — UNLESS an already-approved company-brain node
+    matches the question, in which case that real approved memory is sufficient
+    on its own (this is the compounding-memory path).
     """
     blob = _joined_text(messages)
     evidence = _evidence_bullets(messages)
     mode = _source_mode(messages)
     tier = _evidence_tier(messages, _DECISION_STRONG_RE)
     substantive = [m for m in messages if _is_substantive(m)]
+    approved_matches = _matching_approved_nodes(user_text, node_type="decision")
 
-    if not substantive:
+    if not substantive and approved_matches:
+        node = approved_matches[0]
+        title = node.title
+        status = "decided"
+        confidence = "high — backed by approved company-brain memory"
+        mode = "approved brain"
+        tier = "high"
+        decision = _approved_node_summary(node)
+        evidence = (
+            "• No new live Slack evidence retrieved this time — answer is backed "
+            "by approved company-brain memory instead (see citation above)."
+        )
+        dissent = (
+            "See the approved decision record in the company brain for dissent / "
+            "alternatives."
+        )
+        open_q = "None outstanding — this decision is already approved into the company brain."
+        owners = "See approved decision record"
+        date = "See approved decision record"
+    elif not substantive:
         title = "Insufficient evidence"
         status = "insufficient"
         confidence = "insufficient — no substantive evidence retrieved"
@@ -864,13 +985,16 @@ def synthesize_decision_answer(
         confidence=confidence,
     )
 
-    next_line = (
-        "Tap *Write Decision Canvas* to promote this into durable company-brain memory."
-        if status != "insufficient"
-        else "Try a narrower question, connect user OAuth, or point me at the right channel."
-    )
+    if not substantive and approved_matches:
+        next_line = "Already captured in the company brain — nothing new to stage from this conversation."
+    elif status != "insufficient":
+        next_line = "Tap *Write Decision Canvas* to promote this into durable company-brain memory."
+    else:
+        next_line = "Try a narrower question, connect user OAuth, or point me at the right channel."
+    brain_section = _approved_brain_citation(approved_matches)
     chat = (
-        f"*Source:* `{mode}` · *Confidence:* `{tier}`\n\n"
+        (f"{brain_section}\n\n" if brain_section else "")
+        + f"*Source:* `{mode}` · *Confidence:* `{tier}`\n\n"
         f"*Decision*\n{decision}\n\n"
         f"*Status* · *Confidence*\n`{status}` · {confidence}\n\n"
         f"*Key evidence*\n{evidence}\n\n"
@@ -890,8 +1014,22 @@ def synthesize_sop_answer(
     mode = _source_mode(messages)
     tier = _evidence_tier(messages, _SOP_STRONG_RE)
     substantive = [m for m in messages if _is_substantive(m)]
+    approved_matches = _matching_approved_nodes(user_text, node_type="sop")
 
-    if not substantive:
+    if not substantive and approved_matches:
+        node = approved_matches[0]
+        title = node.title
+        mode = "approved brain"
+        tier = "high"
+        purpose = _approved_node_summary(node)
+        when = "See the approved SOP in the company brain."
+        steps = (
+            "No new steps synthesized this time — this process is already captured "
+            "in the company brain (see citation above)."
+        )
+        owners = "See approved SOP"
+        exceptions = "See approved SOP"
+    elif not substantive:
         title = "Insufficient evidence"
         purpose = (
             "I couldn't find matching Slack evidence for this process, so I'm not "
@@ -933,13 +1071,16 @@ def synthesize_sop_answer(
         evidence=evidence,
         exceptions=exceptions,
     )
-    next_line = (
-        "Tap *Approve → Canvas* to add this SOP to the company brain."
-        if substantive
-        else "Try a narrower question, connect user OAuth, or point me at the right channel."
-    )
+    if not substantive and approved_matches:
+        next_line = "Already captured in the company brain — nothing new to stage from this conversation."
+    elif substantive:
+        next_line = "Tap *Approve → Canvas* to add this SOP to the company brain."
+    else:
+        next_line = "Try a narrower question, connect user OAuth, or point me at the right channel."
+    brain_section = _approved_brain_citation(approved_matches)
     chat = (
-        f"*Source:* `{mode}` · *Confidence:* `{tier}`\n\n"
+        (f"{brain_section}\n\n" if brain_section else "")
+        + f"*Source:* `{mode}` · *Confidence:* `{tier}`\n\n"
         f"*SOP draft:* *{title}*\n\n"
         f"{steps}\n\n"
         f"*Evidence*\n{evidence}\n\n"

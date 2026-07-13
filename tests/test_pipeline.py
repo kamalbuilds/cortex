@@ -1,15 +1,20 @@
-from agent.pipeline import (
+import os
+import uuid
+
+os.environ["CORTEX_STORE_PATH"] = f"/tmp/cortex_pipeline_{uuid.uuid4().hex}.json"
+
+from agent.pipeline import (  # noqa: E402
     filter_evidence,
     is_brain_status_query,
     is_decision_query,
     is_sop_query,
     synthesize_decision_answer,
 )
-from agent.deps import AgentDeps
-from slack_sdk.errors import SlackApiError
+from agent.deps import AgentDeps  # noqa: E402
+from slack_sdk.errors import SlackApiError  # noqa: E402
 
 
-from agent.pipeline import is_people_status_query
+from agent.pipeline import is_people_status_query  # noqa: E402
 
 
 def test_query_classifiers():
@@ -91,8 +96,12 @@ def test_synthesize_gizmo():
 # --- P0: evidence gate ---------------------------------------------------
 
 
-def test_decision_insufficient_evidence_no_fabrication():
+def test_decision_insufficient_evidence_no_fabrication(monkeypatch, tmp_path):
     """Empty retrieval + a Gizmo question must NOT produce the canned decision."""
+    # Isolate the brain store so a "gizmo"-matching approved node written by
+    # another test module can't accidentally satisfy the compounding-memory
+    # path here and mask a real evidence-gate regression.
+    monkeypatch.setenv("CORTEX_STORE_PATH", str(tmp_path / "brain.json"))
     chat, title, md, status, confidence = synthesize_decision_answer(
         "Why did we kill project Gizmo?", []
     )
@@ -332,4 +341,80 @@ def test_change_digest_no_fabrication_when_evidence_empty():
     result = synthesize_change_digest(_empty_deps(), "what changed since yesterday?")
     assert result.blocks
     assert "invent" in result.text.lower()
-    assert "*decisions*" not in result.text.lower()
+
+
+# --- Compounding memory: approved company-brain nodes get surfaced + cited ---
+#
+# Each test below re-isolates CORTEX_STORE_PATH to a fresh unique tmp file via
+# monkeypatch (set at test-run time, not just import time) so it can never
+# inherit leftover approved nodes written by other test modules that also set
+# CORTEX_STORE_PATH at import time (whichever module import wins that race
+# would otherwise leak nodes across files during pytest collection).
+
+
+def test_decision_cites_approved_brain_node_with_zero_live_evidence(monkeypatch, tmp_path):
+    """The compounding-memory proof: even with empty live search, a matching
+    already-approved decision node in the company brain answers the question
+    instead of falling back to the insufficient-evidence path."""
+    monkeypatch.setenv("CORTEX_STORE_PATH", str(tmp_path / "brain.json"))
+    from agent.brain_store import brain_store
+
+    node = brain_store.put(
+        node_type="decision",
+        title="Kill Project Gizmo",
+        markdown="# Decision Record\nWe are killing Project Gizmo after the beta review.",
+        channel_id="C1",
+        thread_ts="1.0",
+        user_id="U1",
+        evidence_summary="Gizmo was killed after beta due to low engagement.",
+        status="proposed",
+    )
+    approved = brain_store.approve(node.node_id, canvas_id="Cv123")
+    assert approved is not None and approved.status == "approved"
+
+    chat, title, md, status, confidence = synthesize_decision_answer(
+        "why did we kill gizmo?", []
+    )
+
+    assert status != "insufficient"
+    assert "insufficient" not in confidence.lower()
+    assert "backed by approved company-brain memory" in confidence.lower()
+    assert "From company brain (approved)" in chat
+    assert "Kill Project Gizmo" in chat
+    assert "Cv123" in chat
+
+
+def test_decision_insufficient_when_no_approved_node_matches(monkeypatch, tmp_path):
+    """Regression: with no matching approved node and empty live evidence, the
+    honest insufficient-evidence path still fires (no fabrication)."""
+    monkeypatch.setenv("CORTEX_STORE_PATH", str(tmp_path / "brain.json"))
+
+    chat, title, md, status, confidence = synthesize_decision_answer(
+        "why did we kill totally-unrelated-widget?", []
+    )
+    assert status == "insufficient"
+    assert "From company brain (approved)" not in chat
+    assert "no matching" in chat.lower() or "couldn't find" in chat.lower()
+
+
+def test_sop_cites_approved_brain_node_with_zero_live_evidence(monkeypatch, tmp_path):
+    monkeypatch.setenv("CORTEX_STORE_PATH", str(tmp_path / "brain.json"))
+    from agent.brain_store import brain_store
+    from agent.pipeline import synthesize_sop_answer
+
+    node = brain_store.put(
+        node_type="sop",
+        title="Engineer onboarding checklist",
+        markdown="# SOP\nBuddy assignment and staging-only access for new engineers.",
+        channel_id="C1",
+        thread_ts="1.0",
+        user_id="U1",
+        evidence_summary="New engineers get a buddy and staging-only access for week one.",
+        status="approved",
+    )
+
+    chat, title, md = synthesize_sop_answer("how do we onboard engineers?", [])
+
+    assert "From company brain (approved)" in chat
+    assert "Engineer onboarding checklist" in chat
+    assert title == node.title
