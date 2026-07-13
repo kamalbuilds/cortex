@@ -89,7 +89,7 @@ export SEED_CHANNEL_ID=C...
 ./.venv/bin/python scripts/seed_demo.py
 ```
 
-`seed_demo.py` posts real messages with `chat.postMessage` into `SEED_CHANNEL_ID`: a Gizmo decision thread (leadership kills the project, with rationale and a design dissent reply), an engineer onboarding SOP thread, and a risk register thread with three risks and named owners. Each message is tagged `[demo seed]` and the run prints every posted message's permalink so you can jump straight to the source in Slack.
+`seed_demo.py` posts real messages with `chat.postMessage` into `SEED_CHANNEL_ID`: a Gizmo decision thread (leadership kills the project, with rationale and a design dissent reply), an engineer onboarding SOP thread, and a risk register thread with three risks and named owners. Messages are posted as clean, natural workspace chatter (no visible tag) so a demo video looks genuine, and the run prints every posted message's permalink so you can jump straight to the source in Slack. Use `--purge` to delete a prior seed run (including older tagged messages) before reseeding, or `--purge-only` to just clean up.
 
 Judge script, five steps:
 

@@ -7,10 +7,17 @@ Usage:
   export SEED_TEAM_ID=T0BGHG31V7U
   python scripts/seed_demo.py
 
-Every message is prefixed "[demo seed]" and tagged with a run id so repeated
-runs are distinguishable in the channel instead of blending into one blob.
+Messages are posted as clean, natural workspace chatter (no visible tag) so a
+demo video looks genuine. Prior seed runs are detected by content signature,
+and `--purge` deletes previously seeded messages (including older tagged ones)
+so the channel can be reset to pristine before recording.
 Before a demo, run scripts/clear_brain.py to reset local brain/decision
 state; this script only posts to Slack, it never touches the local store.
+
+Usage:
+  python scripts/seed_demo.py            # post the seed set
+  python scripts/seed_demo.py --purge    # delete prior seed messages, then reseed
+  python scripts/seed_demo.py --purge-only
 """
 
 from __future__ import annotations
@@ -26,6 +33,8 @@ from slack_sdk.errors import SlackApiError
 
 load_dotenv()
 
+# Legacy tag: older runs prefixed messages with this. New runs post clean text,
+# but we still recognize the tag so --purge can clean up messages from old runs.
 SEED_TAG = "[demo seed]"
 
 GIZMO = [
@@ -202,7 +211,7 @@ def _post_script(
     parent_ts = None
     posted: list[dict] = []
     for kind, text in script:
-        body = f"{SEED_TAG} {text}"
+        body = text
         kwargs = {"channel": channel, "text": body}
         # Appear as a distinct demo persona when scope allows (chat:write.customize)
         kwargs["username"] = f"Demo Teammate ({run_id})"
@@ -234,18 +243,61 @@ def _post_script(
     return posted
 
 
-def _existing_seed_count(client: WebClient, channel: str) -> int:
-    """Best-effort count of prior [demo seed] messages already in the channel.
+def _seed_signatures() -> set[str]:
+    """Normalized prefixes of every seeded line, for content-based detection."""
+    sigs: set[str] = set()
+    for _label, script in NAMED_SCRIPTS:
+        for _kind, text in script:
+            norm = " ".join(text.split())[:48].lower()
+            if norm:
+                sigs.add(norm)
+    return sigs
 
-    Used only to warn about re-runs; never blocks or dedupes automatically
-    since Slack has no unique-message constraint to key off.
-    """
+
+def _find_prior_seed_ts(client: WebClient, channel: str) -> list[str]:
+    """Return ts of prior seed messages: legacy tagged ones and clean reseeds
+    whose text matches a known seed signature."""
+    sigs = _seed_signatures()
+    found: list[str] = []
     try:
-        history = client.conversations_history(channel=channel, limit=200)
+        history = client.conversations_history(channel=channel, limit=300)
     except SlackApiError:
-        return 0
-    messages = history.get("messages") or []
-    return sum(1 for m in messages if SEED_TAG in (m.get("text") or ""))
+        return found
+    for m in history.get("messages") or []:
+        raw = m.get("text") or ""
+        stripped = raw.replace(SEED_TAG, "").strip()
+        norm = " ".join(stripped.split())[:48].lower()
+        if SEED_TAG in raw or norm in sigs:
+            if m.get("ts"):
+                found.append(m["ts"])
+        # also sweep thread replies for tagged/seed content
+        if m.get("thread_ts") == m.get("ts") and m.get("reply_count"):
+            try:
+                reps = client.conversations_replies(channel=channel, ts=m["ts"], limit=50)
+            except SlackApiError:
+                continue
+            for r in reps.get("messages") or []:
+                if r.get("ts") == m.get("ts"):
+                    continue
+                rraw = r.get("text") or ""
+                rnorm = " ".join(rraw.replace(SEED_TAG, "").strip().split())[:48].lower()
+                if (SEED_TAG in rraw or rnorm in sigs) and r.get("ts"):
+                    found.append(r["ts"])
+    return found
+
+
+def _purge_prior_seeds(client: WebClient, channel: str) -> int:
+    """Delete prior seed messages so the demo channel is pristine."""
+    ts_list = _find_prior_seed_ts(client, channel)
+    deleted = 0
+    for ts in ts_list:
+        try:
+            client.chat_delete(channel=channel, ts=ts)
+            deleted += 1
+            time.sleep(0.35)
+        except SlackApiError as e:
+            print(f"  (delete failed for {ts}: {e.response.get('error')})", file=sys.stderr)
+    return deleted
 
 
 def main() -> int:
@@ -290,14 +342,22 @@ def main() -> int:
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
 
-    existing = _existing_seed_count(client, channel)
-    if existing:
-        print(
-            f"Found {existing} existing {SEED_TAG} message(s) already in {channel} "
-            f"from a previous run. This run posts a fresh labeled set (run {run_id}); "
-            "run scripts/clear_brain.py first to reset local brain state, and "
-            "manually delete old seed messages in Slack if you want a pristine channel."
-        )
+    do_purge = "--purge" in sys.argv or "--purge-only" in sys.argv
+    purge_only = "--purge-only" in sys.argv
+
+    if do_purge:
+        print(f"Purging prior seed messages in {channel}...")
+        deleted = _purge_prior_seeds(client, channel)
+        print(f"Deleted {deleted} prior seed message(s).")
+        if purge_only:
+            return 0
+    else:
+        prior = _find_prior_seed_ts(client, channel)
+        if prior:
+            print(
+                f"Found {len(prior)} prior seed message(s) in {channel}. "
+                "Re-run with --purge to delete them first for a pristine demo channel."
+            )
 
     print(f"Seeding Cortex workflow evidence into {channel} (run {run_id})...")
     results: dict[str, list[dict]] = {}
