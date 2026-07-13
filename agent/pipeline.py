@@ -851,11 +851,29 @@ def _matching_approved_nodes(
 
 
 def _approved_node_summary(node: Any, limit: int = 300) -> str:
-    """One-line, human-readable summary of an approved brain node."""
-    text = (node.evidence_summary or "").strip()
+    """One-line, human-readable summary of an approved brain node.
+
+    Prefer the node's own Decision/Purpose body from its stored markdown over
+    ``evidence_summary`` (which is often just the original question text), so a
+    cited answer reads as the real decision rather than echoing the query.
+    """
+    lines = [ln.strip() for ln in (node.markdown or "").splitlines()]
+    text = ""
+    for i, ln in enumerate(lines):
+        header = ln.lstrip("#").strip().lower()
+        if header in ("decision", "purpose", "summary"):
+            for follow in lines[i + 1 :]:
+                body = follow.strip()
+                if body and not body.startswith("#"):
+                    text = body
+                    break
+            if text:
+                break
     if not text:
-        for line in (node.markdown or "").splitlines():
-            candidate = line.strip().lstrip("#").strip()
+        text = (node.evidence_summary or "").strip()
+    if not text:
+        for ln in lines:
+            candidate = ln.lstrip("#").strip()
             if candidate:
                 text = candidate
                 break
