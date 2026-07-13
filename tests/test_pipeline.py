@@ -224,6 +224,76 @@ def test_new_workflow_classifiers():
     assert not is_commitment_tracker_query("Why did we kill project Gizmo?")
 
 
+def test_specific_workflows_route_before_broad_multiplayer(monkeypatch):
+    import agent.pipeline as pipeline
+
+    deps = _empty_deps()
+
+    monkeypatch.setattr(
+        pipeline,
+        "synthesize_risk_register",
+        lambda deps, text: pipeline.PipelineResult("risk route", []),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "synthesize_commitment_tracker",
+        lambda deps, text: pipeline.PipelineResult("commitment route", []),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "synthesize_action_items",
+        lambda deps, text: pipeline.PipelineResult("action route", []),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "synthesize_multiplayer_build",
+        lambda deps, text: pipeline.PipelineResult("multiplayer route", []),
+    )
+
+    assert (
+        pipeline.run_deterministic_pipeline(
+            "build a risk register dashboard for Gizmo", deps
+        ).text
+        == "risk route"
+    )
+    assert (
+        pipeline.run_deterministic_pipeline(
+            "build a commitment tracker dashboard for Acme", deps
+        ).text
+        == "commitment route"
+    )
+    assert (
+        pipeline.run_deterministic_pipeline(
+            "create a canvas for action items from this thread", deps
+        ).text
+        == "action route"
+    )
+    assert (
+        pipeline.run_deterministic_pipeline("build a multiplayer dashboard", deps).text
+        == "multiplayer route"
+    )
+
+
+def test_company_brain_phrase_does_not_shadow_specific_workflow(monkeypatch):
+    import agent.pipeline as pipeline
+
+    deps = _empty_deps()
+    monkeypatch.setattr(
+        pipeline,
+        "synthesize_risk_register",
+        lambda deps, text: pipeline.PipelineResult("risk route", []),
+    )
+
+    assert pipeline.is_brain_status_query("what is already in the company brain?")
+    assert not pipeline.is_brain_status_query("add this to the company brain risk register")
+    assert (
+        pipeline.run_deterministic_pipeline(
+            "add this to the company brain risk register", deps
+        ).text
+        == "risk route"
+    )
+
+
 def test_risk_register_no_fabrication_when_evidence_empty():
     from agent.pipeline import synthesize_risk_register
 

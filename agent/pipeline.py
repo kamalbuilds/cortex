@@ -507,7 +507,23 @@ def is_multiplayer_build_query(text: str) -> bool:
 
 def is_brain_status_query(text: str) -> bool:
     t = text.lower()
-    return "company brain" in t or "brain know" in t or "what's in the brain" in t
+    if "brain know" in t or "what's in the brain" in t:
+        return True
+    if "company brain" not in t:
+        return False
+    return any(
+        k in t
+        for k in (
+            "what is",
+            "what's",
+            "what does",
+            "status",
+            "already in",
+            "show",
+            "list",
+            "summarize",
+        )
+    )
 
 
 def is_people_status_query(text: str) -> bool:
@@ -1427,9 +1443,6 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
     if is_people_status_query(text):
         return synthesize_person_status(deps, text)
 
-    if is_multiplayer_build_query(text):
-        return synthesize_multiplayer_build(deps, text)
-
     # PromptQL / institutional-memory workflows — wired before the generic decision
     # handler since they have narrower, more specific triggers.
     if is_risk_register_query(text):
@@ -1443,6 +1456,9 @@ def run_deterministic_pipeline(user_text: str, deps: AgentDeps) -> PipelineResul
 
     if is_change_digest_query(text):
         return synthesize_change_digest(deps, text)
+
+    if is_multiplayer_build_query(text):
+        return synthesize_multiplayer_build(deps, text)
 
     if is_decision_query(text):
         messages = rts_search(deps, text)

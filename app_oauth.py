@@ -37,14 +37,29 @@ state_store = FileOAuthStateStore(
     base_dir="./data/states",
 )
 
-oauth_settings = OAuthSettings(
-    client_id=os.environ.get("SLACK_CLIENT_ID"),
-    client_secret=os.environ.get("SLACK_CLIENT_SECRET"),
-    scopes=BOT_SCOPES,
-    user_scopes=USER_SCOPES,
-    installation_store=installation_store,
-    state_store=state_store,
-)
+_client_id = os.environ.get("SLACK_CLIENT_ID")
+_client_secret = os.environ.get("SLACK_CLIENT_SECRET")
+_fallback_bot_token = os.environ.get("SLACK_BOT_TOKEN")
+
+# Slack Bolt raises BoltError at construction time if OAuthSettings is created
+# without both client_id and client_secret. Only build OAuth when both are
+# present; otherwise fall back to a plain bot-token App so the module still
+# loads and runs in the pre-OAuth / socket-friendly first-run experience.
+oauth_settings = None
+if _client_id and _client_secret:
+    oauth_settings = OAuthSettings(
+        client_id=_client_id,
+        client_secret=_client_secret,
+        scopes=BOT_SCOPES,
+        user_scopes=USER_SCOPES,
+        installation_store=installation_store,
+        state_store=state_store,
+    )
+else:
+    logger.warning(
+        "SLACK_CLIENT_ID / SLACK_CLIENT_SECRET not set; OAuth disabled. "
+        "Running with SLACK_BOT_TOKEN only (no install flow)."
+    )
 
 # ---------------------------------------------------------------------------
 # Bot-token fallback for pre-OAuth first-run experience
@@ -54,9 +69,7 @@ oauth_settings = OAuthSettings(
 # a fallback so App Home (with the OAuth install URL) and basic bot operations
 # work before anyone has completed the OAuth flow.
 
-_fallback_bot_token = os.environ.get("SLACK_BOT_TOKEN")
-
-if _fallback_bot_token:
+if oauth_settings is not None and _fallback_bot_token:
     _original_authorize = oauth_settings.authorize
 
     def _authorize_with_fallback_bot_token(
@@ -105,15 +118,18 @@ if _fallback_bot_token:
 # App
 # ---------------------------------------------------------------------------
 
-app = App(
-    signing_secret=os.environ.get("SLACK_SIGNING_SECRET"),
-    token=os.environ.get("SLACK_BOT_TOKEN"),
-    client=WebClient(
+_app_kwargs = {
+    "signing_secret": os.environ.get("SLACK_SIGNING_SECRET"),
+    "token": os.environ.get("SLACK_BOT_TOKEN"),
+    "client": WebClient(
         base_url=os.environ.get("SLACK_API_URL", "https://slack.com/api"),
         token=os.environ.get("SLACK_BOT_TOKEN"),
     ),
-    oauth_settings=oauth_settings,
-)
+}
+if oauth_settings is not None:
+    _app_kwargs["oauth_settings"] = oauth_settings
+
+app = App(**_app_kwargs)
 
 run_startup_health_check_safely(app.client)
 
