@@ -14,6 +14,7 @@ Permission-native **company brain** agent for Slack.
 | Risk and commitment tracking | Evidence-linked tables for risks, commitments, action items, and change digests |
 | External tools | Optional Slack MCP when user OAuth is connected |
 | App Home workbench | Brain map, pending approvals, open risks, open commitments, prompts, export, clear |
+| Reaction capture | Emoji reaction to proposal flow for saving important messages |
 
 ## Runtime path
 
@@ -24,6 +25,7 @@ User DM / @mention / engaged thread
 ┌──────────────────────────────────────┐
 │  Deterministic Cortex workflow router │
 │  decision, SOP, risk, commitments,    │
+│  reaction capture,                    │
 │  action items, change digest, people, │
 │  multiplayer board                    │
 └────────────┬─────────────────────────┘

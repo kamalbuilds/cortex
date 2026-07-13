@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed demo trails for Cortex: Project Gizmo decision + engineer onboarding SOP.
+"""Seed demo trails for Cortex company-brain workflows.
 
 Usage:
   export SLACK_BOT_TOKEN=xoxb-...
@@ -61,7 +61,7 @@ GIZMO = [
 ONBOARDING = [
     (
         None,
-        ":wave: *Engineer onboarding* — writing down how we actually do day 1–5 (not the wiki fantasy version).",
+        ":wave: *Engineer onboarding* - writing down how we actually do day 1-5 (not the wiki fantasy version).",
     ),
     (
         "thread",
@@ -78,8 +78,101 @@ ONBOARDING = [
     ),
     (
         None,
-        "Day 3–5: new hire shadows one incident channel if any, then owns a small docs PR. "
+        "Day 3-5: new hire shadows one incident channel if any, then owns a small docs PR. "
         "Done when they can run `make test` and open a PR without asking where CI is.",
+    ),
+]
+
+
+RISK_REGISTER = [
+    (
+        None,
+        ":rotating_light: *Launch risk review* for Edge accounts. We are carrying risk on vendor lock-in, support coverage, and migration rollback.",
+    ),
+    (
+        "thread",
+        "Risk: vendor lock-in on the new search provider. Exposure is high if export tooling slips before enterprise rollout.",
+    ),
+    (
+        "reply",
+        "Concern: support coverage is thin next week. If Edge rollout has an outage, response time will miss our customer SLA.",
+    ),
+    (
+        "reply",
+        "Blocker: migration rollback runbook is incomplete. Owner is Mira, severity high until staging replay passes.",
+    ),
+    (
+        None,
+        "Risk follow-up: technical debt in billing webhooks could trigger duplicate invoices during launch. Owner: finance eng.",
+    ),
+]
+
+COMMITMENTS = [
+    (
+        None,
+        ":handshake: *Weekly commitments* for Edge launch. Capturing who promised what so Cortex can track it.",
+    ),
+    (
+        "thread",
+        "I will ship the rollback runbook by Friday and post it in #eng. Owner: Mira.",
+    ),
+    (
+        "reply",
+        "Support committed to publish the escalation matrix by EOW. Owner: Jules, due EOW.",
+    ),
+    (
+        "reply",
+        "Data team will deliver the migration diff report by Tuesday. This is a launch blocker until done.",
+    ),
+    (
+        None,
+        "We committed this week to send Edge customer comms before rollout. Owner: Priya, due Thursday.",
+    ),
+]
+
+ACTION_ITEMS = [
+    (
+        None,
+        ":white_check_mark: *Edge launch standup* - this thread has action items Cortex should extract.",
+    ),
+    (
+        "thread",
+        "Action item: Mira owns rollback runbook updates by Friday. Please include staging replay screenshots.",
+    ),
+    (
+        "reply",
+        "Follow-up: Jules owns support escalation matrix by EOW and should tag #support-leads for review.",
+    ),
+    (
+        "reply",
+        "Todo: Priya drafts customer comms by Thursday. Owner: Priya. Need legal review before send.",
+    ),
+    (
+        "reply",
+        "Assign data diff report to Theo, due Tuesday. This blocks launch readiness review.",
+    ),
+]
+
+CHANGE_DIGEST = [
+    (
+        None,
+        ":newspaper: *Daily change digest input* - decisions, blockers, launches, and risks since yesterday.",
+    ),
+    (
+        None,
+        "Decision: Edge rollout moves from Wednesday to Friday after support raised coverage concerns.",
+    ),
+    (
+        None,
+        "Blocker: migration diff report is still waiting on data export permissions from Theo.",
+    ),
+    (
+        None,
+        "Launch update: billing webhook fix shipped to staging and rollout validation starts today.",
+    ),
+    (
+        None,
+        "Risk: rollback runbook remains incomplete, so launch severity stays medium until replay passes.",
     ),
 ]
 
@@ -104,7 +197,7 @@ def _post_script(client: WebClient, channel: str, script: list) -> None:
             resp = client.chat_postMessage(**kwargs)
         if kind == "thread":
             parent_ts = resp["ts"]
-        print(f"  posted {resp['ts']}: {text[:55]}…")
+        print(f"  posted {resp['ts']}: {text[:55]}...")
         time.sleep(0.35)
 
 
@@ -143,10 +236,14 @@ def main() -> int:
         }:
             print(f"join warning: {e.response.get('error')}", file=sys.stderr)
 
-    print(f"Seeding Gizmo + onboarding into {channel}…")
+    print(f"Seeding Cortex workflow evidence into {channel}...")
     try:
         _post_script(client, channel, GIZMO)
         _post_script(client, channel, ONBOARDING)
+        _post_script(client, channel, RISK_REGISTER)
+        _post_script(client, channel, COMMITMENTS)
+        _post_script(client, channel, ACTION_ITEMS)
+        _post_script(client, channel, CHANGE_DIGEST)
     except SlackApiError as e:
         print(f"Failed: {e.response.get('error')}", file=sys.stderr)
         return 1
@@ -154,6 +251,10 @@ def main() -> int:
     print("\nDemo prompts:")
     print("  @Cortex Why did we kill project Gizmo?")
     print("  @Cortex Write an SOP for engineer onboarding from how we actually do it")
+    print("  @Cortex What risks are we carrying?")
+    print("  @Cortex What did we commit to this week?")
+    print("  @Cortex Extract action items from this thread")
+    print("  @Cortex What changed since yesterday?")
     return 0
 
 

@@ -28,6 +28,7 @@ Cortex has a deterministic, evidence-gated path for the workflows judges are lik
 - **People status without pinging:** `What is Eliza doing?` scans public work signals instead of interrupting the person.
 - **Multiplayer board:** `Build a status board for launch` proposes a shared Canvas-style board for the channel.
 - **Company brain:** proposed nodes become durable only after a human clicks approve. App Home shows approved memory, pending approvals, open risks, open commitments, suggested workflows, export, and soft clear controls.
+- **Reaction capture:** react with `:brain:`, `:bookmark:`, `:memo:`, or `:pushpin:` on any Slack message to propose it as a company-brain node with approval buttons.
 
 Every deterministic answer labels its source mode (`RTS live`, `channel-history fallback`, or `approved brain`) and confidence tier. If no substantive evidence is found, Cortex refuses to fabricate rows, owners, dates, or decisions.
 

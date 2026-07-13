@@ -19,6 +19,26 @@
         {
           "title": "Company brain",
           "message": "What is already in the company brain? Summarize approved decisions and SOPs."
+        },
+        {
+          "title": "Risk register",
+          "message": "What risks are we carrying? Build an evidence-grounded risk register from Slack context."
+        },
+        {
+          "title": "Commitment tracker",
+          "message": "What did we commit to this week? Extract owners, due dates, sources, and status."
+        },
+        {
+          "title": "Action items",
+          "message": "Extract action items from this thread with owners, due dates, and evidence."
+        },
+        {
+          "title": "Change digest",
+          "message": "What changed since yesterday? Group decisions, blockers, launches, and risks."
+        },
+        {
+          "title": "Capture with reaction",
+          "message": "React with :brain: on an important message to propose it for the company brain."
         }
       ]
     },
@@ -90,7 +110,8 @@
         "message.channels",
         "message.groups",
         "message.im",
-        "message.mpim"
+        "message.mpim",
+        "reaction_added"
       ]
     },
     "interactivity": {
