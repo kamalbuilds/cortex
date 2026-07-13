@@ -50,7 +50,26 @@
     "bot_user": {
       "display_name": "Cortex",
       "always_online": true
-    }
+    },
+    "slash_commands": [
+      {
+        "command": "/scribe",
+        "description": "Scribe meeting audio help and intake instructions",
+        "should_escape": false
+      },
+      {
+        "command": "/datadesk",
+        "description": "Data Desk: ask warehouse questions, show schema, connect dataset",
+        "usage_hint": "ask <question> | schema | connect",
+        "should_escape": false
+      },
+      {
+        "command": "/incident",
+        "description": "Open or resolve a War Room incident channel",
+        "usage_hint": "[summary] | resolve [id]",
+        "should_escape": false
+      }
+    ]
   },
   "oauth_config": {
     "redirect_urls": [
@@ -82,9 +101,13 @@
         "channels:history",
         "channels:read",
         "channels:join",
+        "channels:manage",
+        "commands",
         "chat:write",
+        "chat:write.public",
         "canvases:read",
         "canvases:write",
+        "files:read",
         "groups:history",
         "groups:read",
         "im:history",
@@ -92,6 +115,7 @@
         "im:write",
         "mpim:history",
         "mpim:read",
+        "pins:write",
         "reactions:read",
         "reactions:write",
         "users:read",
@@ -107,6 +131,7 @@
       "bot_events": [
         "app_home_opened",
         "app_mention",
+        "file_shared",
         "message.channels",
         "message.groups",
         "message.im",

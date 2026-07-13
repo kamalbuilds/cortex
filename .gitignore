@@ -28,8 +28,10 @@ logs/
 # macOS
 .DS_Store
 
-# OAuth
-data/
+# OAuth / local tokens (keep Data Desk seed CSVs trackable)
+data/*
+!data/datadesk/
+!data/datadesk/**
 
 # Python
 __pycache__/

@@ -2,98 +2,194 @@
 
 Permission-native company brain agent for Slack. This document describes the actual runtime paths in the codebase: the deterministic pipeline that answers institutional questions, the LLM fallback lane for freeform questions, the human-approval write path to Slack Canvas, and the disk-backed persistence that makes the company brain compound across turns.
 
-## Architecture diagram
+The diagrams below are layered from a ten-second bird's-eye view down to individual sequences, so each level adds detail without repeating the whole system.
 
-```text
-                              Slack workspace
-   events: app_mention, message.im/mpim, reaction_added, app_home_opened
-   interactivity: block_actions (Approve / Reject / Write Canvas clicks)
-                                      ▼
-         ┌────────────────────────────────────────────────────────┐
-         │ Bolt listeners  (listeners/)                           │
-         │                                                        │
-         │ events/app_mentioned.py       events/message.py        │
-         │ events/reaction_added.py     events/app_home_opened.py │
-         │ actions/decision_actions.py  actions/brain_actions.py  │
-         └────────────────────────────────────────────────────────┘
-                                      ▼
-    ┌──────────────────────────────────────────────────────────────────┐
-    │ Deterministic pipeline  (agent/pipeline.py)                      │
-    │ run_deterministic_pipeline() classifies the text:                │
-    │ decision / SOP / risk / commitment / action items /              │
-    │ change digest / people status / multiplayer board / brain status │
-    └──────────────────────────────────────────────────────────────────┘
-                     matched a workflow: continue below
-     no match (returns None): see LLM agent fallback lane further down
-                                      ▼
-            ┌───────────────────┐        ┌────────────────────┐
-            │ RTS search        │        │ channel / thread   │
-            │ assistant.search. │        │ history fallback   │
-            │ context           │        │ (bounded, deduped) │
-            └───────────────────┘        └────────────────────┘
-                                      ▼
-       ┌────────────────────────────────────────────────────────────┐
-       │ Evidence filter + gate  (agent/pipeline.py)                │
-       │ drop the question itself, prior Cortex posts, dupes, short │
-       │ noise; score decision/SOP/risk/commitment/action/change    │
-       │ language; compute confidence tier + source-mode label      │
-       └────────────────────────────────────────────────────────────┘
-                                      ▼
-       insufficient evidence                    substantive evidence
-        ┌──────────────────────┐      ┌────────────────────────────┐
-        │ Honesty gate:        │      │ Synthesizer:               │
-        │ refuse to fabricate  │      │ decision / SOP / risk /    │
-        │ (no rows, owners,    │      │ commitment / action item / │
-        │ dates, or brain node │      │ change digest markdown,    │
-        │ staged)              │      │ or cite an already-        │
-        │                      │      │ approved brain node        │
-        └──────────────────────┘      └────────────────────────────┘
-                                      ▼
-         ┌────────────────────────────────────────────────────────┐
-         │ Slack reply: source mode + confidence tier + citations │
-         │ Approve / Reject / Write Decision Canvas buttons       │
-         │ (omitted when evidence was insufficient)               │
-         └────────────────────────────────────────────────────────┘
+## Level 0: system context
 
-        LLM agent fallback lane: runs only when the deterministic
-             pipeline above returns None (a freeform question)
-  ┌──────────────────────────────────────────────────────────────────────┐
-  │ agent/agent.py: OpenAI Agents SDK, model via OpenRouter              │
-  │ tools: search_workspace_context, expand_thread,                      │
-  │ list_company_brain, propose_brain_node, draft_and_propose_sop,       │
-  │ stage_decision_record, add_emoji_reaction, check_search_capabilities │
-  │ optional Slack MCP (mcp.slack.com/mcp) when user_token is present    │
-  └──────────────────────────────────────────────────────────────────────┘
-                                      ▼
-                 success: streamed Slack reply (say_stream)
-       exception: static capabilities card (build_capabilities_card)
+The whole loop in one picture. A user asks Cortex a question in Slack, Cortex searches Slack's own context to answer it, durable answers get written back to Slack as a Canvas, and everything a human approves is persisted to disk so the next question can cite it.
 
-        ------------------------------------------------------------
+```mermaid
+flowchart LR
+    U["Slack user"]
+    SLACK["Slack platform: events, interactivity, Canvas, App Home"]
+    CORTEX["Cortex app"]
+    OPENROUTER["OpenRouter LLM"]
+    STORE["Disk-backed store: .data/cortex_store.json"]
 
-      ┌──────────────────────────────────────────────────────────────┐
-      │ Disk-backed stores  (agent/persist.py)                       │
-      │ agent/decision_store.py: staged Decision Records             │
-      │ agent/brain_store.py: proposed / approved / rejected nodes   │
-      │ .data/cortex_store.json  (override: CORTEX_STORE_PATH)       │
-      └──────────────────────────────────────────────────────────────┘
-                                      ▼
-     ┌────────────────────────────────────────────────────────────────┐
-     │ Human clicks a button  (listeners/actions/*.py)                │
-     │ write_decision_canvas | approve_brain_node | reject_brain_node │
-     └────────────────────────────────────────────────────────────────┘
-                                      ▼
-       ┌────────────────────────────────────────────────────────────┐
-       │ conversations.canvases.create  (fallback: canvases.create) │
-       │ on Canvas API failure: durable chat.postMessage fallback,  │
-       │ never a silent loss of the record                          │
-       └────────────────────────────────────────────────────────────┘
-                                      ▼
-    ┌─────────────────────────────────────────────────────────────────┐
-    │ brain_store.approve / force_approve  ->  node status = approved │
-    │ App Home rebuilt (views_publish): Approved count increments     │
-    │ next matching question cites this node as "approved brain"      │
-    │ even with zero new Slack evidence retrieved                     │
-    └─────────────────────────────────────────────────────────────────┘
+    U -->|"asks a question"| SLACK
+    SLACK -->|"delivers the event"| CORTEX
+    CORTEX -->|"searches Slack context"| SLACK
+    CORTEX -->|"writes a Canvas"| SLACK
+    CORTEX -->|"asks a freeform question"| OPENROUTER
+    CORTEX -->|"persists memory"| STORE
+    SLACK -->|"replies to the user"| U
+```
+
+Cortex never bulk-exports the workspace to answer a question: every search is query-scoped and permission-aware. The LLM lane (OpenRouter) only runs for freeform questions the deterministic pipeline does not recognize. Nothing becomes durable memory until a human approves it, at which point it lands in the disk-backed store and the next matching question can cite it without a fresh search.
+
+## Level 1: containers and modules
+
+Zooming in on "Cortex app": two Bolt entrypoints register the same listeners, listeners either hit the deterministic pipeline or fall back to the LLM lane, the LLM lane calls a small tools layer, and both the pipeline and the tools layer read and write the same two disk-backed stores.
+
+```mermaid
+flowchart TD
+    subgraph ENTRY["Bolt entrypoints"]
+        APP["app.py: Socket Mode"]
+        OAUTHPY["app_oauth.py: OAuth with bot-token fallback"]
+    end
+
+    SLACK["Slack platform: events, interactivity, Canvas, App Home"]
+
+    subgraph LISTEN["Listeners"]
+        EVENTS["events: app_mentioned, message, reaction_added, app_home_opened"]
+        ACTIONS["actions: decision_actions, brain_actions"]
+    end
+
+    subgraph PIPE["Deterministic pipeline: agent/pipeline.py"]
+        RUN["run_deterministic_pipeline"]
+    end
+
+    subgraph LLMLANE["LLM fallback lane: agent/agent.py"]
+        RUNAGENT["run_agent: Cortex agent via OpenRouter"]
+    end
+
+    subgraph TOOLS["Tools layer"]
+        RTSTOOL["rts_search.py: search_workspace_context, expand_thread"]
+        CANVASTOOL["decision_canvas.py: stage_decision_record"]
+        BRAINTOOL["brain.py: list_company_brain, propose_brain_node"]
+        SOPTOOL["sop.py: draft_and_propose_sop"]
+    end
+
+    subgraph PERSIST["Persistence"]
+        BSTORE["brain_store.py"]
+        DSTORE["decision_store.py"]
+        FILE["persist.py: cortex_store.json"]
+    end
+
+    APP --> LISTEN
+    OAUTHPY --> LISTEN
+    SLACK --> EVENTS
+    SLACK --> ACTIONS
+    EVENTS --> RUN
+    RUN -->|"returns None: no workflow matched"| EVENTS
+    EVENTS -->|"fallback for a freeform question"| RUNAGENT
+    RUN --> SLACK
+    RUN --> BSTORE
+    RUN --> DSTORE
+    RUNAGENT --> TOOLS
+    RTSTOOL --> SLACK
+    CANVASTOOL --> DSTORE
+    CANVASTOOL --> BSTORE
+    BRAINTOOL --> BSTORE
+    SOPTOOL --> BSTORE
+    ACTIONS --> SLACK
+    ACTIONS --> BSTORE
+    ACTIONS --> DSTORE
+    BSTORE --> FILE
+    DSTORE --> FILE
+```
+
+The deterministic pipeline calls Slack directly (`assistant.search.context`, `conversations.history`) and writes to `brain_store` / `decision_store` itself, it does not go through the tools layer. The tools layer only exists for the LLM lane, which reaches Slack and the same two stores through `function_tool`-wrapped functions instead. Both lanes converge on the same disk file, which is why an answer staged by one lane can be approved and later cited from the other.
+
+## Level 2: the deterministic pipeline
+
+This is `run_deterministic_pipeline` in `agent/pipeline.py`, the differentiator. Ten ordered classifiers (`is_brain_status_query`, `is_people_status_query`, `is_risk_register_query`, `is_commitment_tracker_query`, `is_action_item_query`, `is_change_digest_query`, `is_multiplayer_build_query`, `is_support_reply_query`, `is_decision_query`, `is_sop_query`) route the text to a workflow, or return `None` so the caller falls through to the LLM lane. The step that matters most is the evidence gate: confidence and source mode are computed only from what retrieval actually returned, never from the question text.
+
+```mermaid
+flowchart TD
+    A["User text arrives in a matched Slack event"]
+    B["Classify intent: ordered regex checks in run_deterministic_pipeline"]
+    A --> B
+    B -->|"no classifier matches"| C["Return None: listener falls through to the LLM agent lane"]
+    B -->|"a workflow matched"| D["rts_search: prefer assistant.search.context"]
+    D -->|"no token, or an empty result"| E["history_fallback: bounded conversations.history plus replies"]
+    D --> F["filter_evidence: drop the question, dupes, and noise, score by workflow keywords"]
+    E --> F
+    F --> G["Evidence gate: _evidence_tier and _source_mode from evidence only"]
+    G -->|"no substantive evidence, no approved node matches"| H["Honesty gate: refuse to fabricate, stage nothing, no buttons"]
+    G -->|"no fresh evidence, but an approved brain node matches"| I["Cite the approved brain node: compounding-memory path"]
+    G -->|"substantive evidence found"| J["Synthesize the workflow answer: decision, SOP, risk, commitment, action items, or change digest"]
+    I --> K["Reply blocks: source mode, confidence tier, citations"]
+    J --> K
+    K --> L["Approve / Reject / Write Decision Canvas buttons"]
+    H --> M["Reply blocks: insufficient-evidence message, no action buttons"]
+```
+
+The gate is deliberately simple and auditable rather than model-driven:
+
+- **insufficient**: no substantive (20+ character) evidence survived filtering, and no approved brain node matches the question. The pipeline refuses and stages nothing, no decision node, no SOP node, no buttons.
+- **low**: substantive evidence exists but none of it matches the workflow's strong-language pattern (for example `_DECISION_STRONG_RE` for decisions, `_RISK_STRONG_RE` for risks).
+- **medium**: exactly one substantive message matches the strong-language pattern.
+- **high**: two or more substantive messages match, or an approved brain node directly answers the question.
+
+Source mode is a separate axis rendered alongside confidence on every deterministic answer: `RTS live` when any retrieved message came from `assistant.search.context`, `approved brain` when the answer is backed by an approved node with zero fresh evidence, otherwise `channel-history fallback`.
+
+## Level 3: key sequences
+
+### Ask to a cited answer
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Slack
+    participant Listener
+    participant Pipeline
+    participant RTS
+    participant Store
+
+    User->>Slack: Why did we kill project Gizmo
+    Slack->>Listener: app_mention event
+    Listener->>Pipeline: run_deterministic_pipeline with text and deps
+    Pipeline->>RTS: assistant.search.context query
+    RTS-->>Pipeline: matching messages, or empty
+    Pipeline->>Pipeline: filter_evidence and the evidence gate
+    Pipeline->>Store: brain_store.put proposed decision node
+    Pipeline-->>Listener: PipelineResult with text and blocks
+    Listener->>Slack: say reply with citations and buttons
+    Slack->>User: reply with source mode, confidence, citations
+```
+
+### Click Approve to a Canvas write
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Slack
+    participant Listener
+    participant Store
+    participant CanvasAPI as Canvas API
+
+    User->>Slack: click Write Decision Canvas
+    Slack->>Listener: block_actions write_decision_canvas
+    Listener->>Store: decision_store.get by decision_id
+    Listener->>CanvasAPI: conversations.canvases.create with markdown
+    CanvasAPI-->>Listener: canvas id, or an error
+    Listener->>Store: brain_store.approve or force_approve
+    Listener->>Slack: chat_postMessage confirmation, cosmetic
+    Listener->>Slack: chat_update to replace buttons with a status line, cosmetic
+    Note over Listener,Slack: a cosmetic chat_update failure never gets reported as the write failing
+    Slack->>User: Canvas written and brain updated confirmation
+```
+
+### Compounding memory: re-ask now cites the approved node
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Slack
+    participant Listener
+    participant Pipeline
+    participant Store
+
+    User->>Slack: the same or a similar question again
+    Slack->>Listener: message or app_mention event
+    Listener->>Pipeline: run_deterministic_pipeline with text and deps
+    Pipeline->>Pipeline: rts_search returns little or no new evidence
+    Pipeline->>Store: _matching_approved_nodes keyword overlap against approved nodes
+    Store-->>Pipeline: an approved decision node matches
+    Pipeline-->>Listener: PipelineResult citing the approved brain node and its canvas id
+    Listener->>Slack: say reply, citing company brain approved
+    Slack->>User: cited answer, even with zero new Slack evidence retrieved
 ```
 
 ## Component table
@@ -103,12 +199,13 @@ Permission-native company brain agent for Slack. This document describes the act
 | `app.py` | Socket Mode Slack app entry point for local development. No public URL required. |
 | `app_oauth.py` | OAuth-capable hosted mode with bot-token fallback, install flow, redirect handling. |
 | `manifest.json` | App manifest: scopes, event subscriptions, interactivity, agent view suggested prompts. |
-| `agent/pipeline.py` | The deterministic workflow router. Classifies intent, runs RTS search or history fallback, filters evidence, computes confidence tier and source mode, synthesizes decision/SOP/risk/commitment/action-item/change-digest/people-status/multiplayer-board answers, stages brain and decision nodes. |
+| `agent/pipeline.py` | The deterministic workflow router. Classifies intent, runs RTS search or history fallback, filters evidence, computes confidence tier and source mode, synthesizes decision/SOP/risk/commitment/action-item/change-digest/people-status/multiplayer-board/support-reply answers, stages brain and decision nodes. |
 | `agent/agent.py` | LLM fallback agent (OpenAI Agents SDK) used only when the deterministic pipeline returns `None`. Connects Slack MCP when a user token is present. |
 | `agent/deps.py` | `AgentDeps` dataclass: the per-turn runtime context (Slack client, user/channel/thread ids, tokens) threaded through the pipeline and tools. |
 | `agent/brain_store.py` | `BrainStore`: disk-backed proposed, approved, and rejected company-brain nodes. Owns approve/reject/force_approve and the keyword-overlap match used for compounding-memory citations. |
 | `agent/decision_store.py` | `DecisionStore`: disk-backed staged Decision Records, keyed by a shared id so button clicks survive process reloads. |
 | `agent/persist.py` | Single JSON file read/write with a thread lock and atomic replace. Path resolved from `CORTEX_STORE_PATH` or `.data/cortex_store.json`. |
+| `agent/canvas_md.py` | Normalizes Slack mrkdwn (`*bold*`, `<url\|label>`, `•` bullets) into standard Markdown before a Canvas write, so links and bold render correctly. |
 | `agent/tools/rts_search.py` | `search_workspace_context`, `expand_thread`, `check_search_capabilities` tools for the LLM lane, wrapping `assistant.search.context` and `conversations.replies`. |
 | `agent/tools/brain.py` | `list_company_brain`, `propose_brain_node` tools for the LLM lane; posts Approve/Reject buttons in-thread. |
 | `agent/tools/decision_canvas.py` | `stage_decision_record` tool and the `DECISION_TEMPLATE` markdown shape shared with the deterministic pipeline. |
@@ -123,45 +220,6 @@ Permission-native company brain agent for Slack. This document describes the act
 | `listeners/views/app_home_builder.py` | Builds the App Home workbench: stats, approved nodes grouped by type, pending approvals, open risks, open commitments, per-workflow suggested prompts, OAuth/model-key status, export/clear controls, privacy note. |
 | `scripts/seed_demo.py` | Posts a scripted evidence trail (Gizmo decision thread, onboarding SOP thread, risk register) into a real channel via `chat.postMessage` so RTS and history fallback have real evidence to retrieve. |
 | `scripts/clear_brain.py` | Resets local brain/decision state before a demo run. |
-
-## Request and approval sequence
-
-1. A user @mentions Cortex, DMs it, or replies in a thread Cortex is already in. The Bolt listener (`app_mentioned.py` or `message.py`) builds `AgentDeps` from the event and context, including `user_token` (OAuth) or `action_token` (Assistant surface) when present.
-2. `run_deterministic_pipeline(text, deps)` classifies the text against ordered intent checks (`is_brain_status_query`, `is_people_status_query`, `is_risk_register_query`, `is_commitment_tracker_query`, `is_action_item_query`, `is_change_digest_query`, `is_multiplayer_build_query`, `is_decision_query`, `is_sop_query`). If none match, it returns `None` and the listener falls through to the LLM agent lane (`agent/agent.py`).
-3. For a matched workflow, the pipeline calls `rts_search()`, which prefers `assistant.search.context` with a user or action token and falls back to `history_fallback()` (a bounded `conversations.history` scan plus `conversations.replies` on the top hits) when no token is available or RTS returns nothing.
-4. `filter_evidence()` drops the user's own question, previous Cortex system posts, empty or short messages, and near-duplicates, then scores the remainder against workflow-specific keyword sets.
-5. `_evidence_tier()` and `_source_mode()` compute confidence and source label strictly from what survived filtering, never from the question text. `_matching_approved_nodes()` separately checks whether an already-approved brain node answers the question even if fresh retrieval came back empty.
-6. The pipeline synthesizes a reply: an honest "insufficient evidence" message with no action buttons, or a structured answer (Decision Record, SOP, risk table, commitment table, action item table, or change digest) with Approve/Reject or Write-Decision-Canvas buttons, and stages a corresponding node in `decision_store` and/or `brain_store`.
-7. The Bolt listener posts the reply via `say()`. Conversation history is recorded in the in-memory `conversation_store` for thread continuity.
-8. When a human clicks a button, `listeners/actions/decision_actions.py` or `brain_actions.py` acknowledges the interaction, calls `conversations.canvases.create` (falling back to the generic `canvases.create`, then to a durable `chat.postMessage` if the Canvas API itself is unavailable), and marks the corresponding store entry `approved`.
-9. `App Home` is rebuilt from `brain_store.stats()` and `list_nodes()` the next time it is opened, showing the incremented Approved count and the new node under its type.
-10. The next matching question hits `_matching_approved_nodes()` in step 5 above and answers from `approved brain` memory, citing the node and its Canvas id, even with zero new Slack evidence retrieved. This is the compounding-memory loop.
-
-## Data flow inside a single answer
-
-```
-user text
-  -> cleaned_text (mention markup stripped)
-  -> intent classifier (regex/keyword heuristics, no LLM call)
-  -> evidence source: RTS messages | history-fallback messages | approved brain node
-  -> filter_evidence(): noise removal + keyword scoring + de-dupe
-  -> _evidence_tier() + _source_mode(): confidence and provenance from evidence only
-  -> synthesize_*(): markdown body (Decision/SOP/risk/commitment/action/digest template)
-  -> Slack blocks: section + actions (buttons) + context (mode/confidence/id)
-```
-
-## Evidence gate and confidence logic
-
-The gate is the differentiator, so it is deliberately simple and auditable rather than model-driven:
-
-- **`insufficient`**: no substantive (20+ character) evidence survived filtering, and no approved brain node matches the question. The pipeline returns a refusal message and stages nothing. No decision node, no SOP node, no buttons.
-- **`low`**: substantive evidence exists but none of it contains the workflow's strong-language pattern (for example `_DECISION_STRONG_RE` for decisions, `_RISK_STRONG_RE` for risks).
-- **`medium`**: exactly one substantive message matches the strong-language pattern.
-- **`high`**: two or more substantive messages match, or an approved brain node directly answers the question.
-
-Source mode is a separate axis from confidence: `RTS live` when any retrieved message came from `assistant.search.context`, `approved brain` when the answer is backed by an approved node with zero fresh evidence, otherwise `channel-history fallback`. Both labels are rendered on every deterministic answer so a reader always knows where the answer came from, not just how confident it is.
-
-The canned Gizmo decision branch in `synthesize_decision_answer` only fires when the retrieved evidence blob contains both "gizmo" and decision/kill language, never on the user's question alone. Asking about a project that was never discussed and never seeded produces the `insufficient` path regardless of how the question is phrased.
 
 ## Persistence model
 
