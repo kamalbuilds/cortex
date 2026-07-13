@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import urllib.request
 from logging import Logger
 
 from slack_bolt import Ack, BoltContext
@@ -10,6 +12,32 @@ from slack_sdk.errors import SlackApiError
 
 from agent.brain_store import brain_store
 from agent.decision_store import decision_store
+
+
+def _create_canvas(client: WebClient, channel_id: str, title: str, markdown: str) -> dict:
+    """Create a Canvas, preferring the channel-scoped endpoint.
+
+    Returns the raw Slack API response (which may have ``ok: False``). Raises
+    only if both the channel-scoped and generic endpoints raise -- callers
+    treat that as a genuine, critical failure.
+    """
+    try:
+        return client.api_call(
+            "conversations.canvases.create",
+            params={
+                "channel_id": channel_id,
+                "title": title,
+                "document_content": {"type": "markdown", "markdown": markdown},
+            },
+        )
+    except SlackApiError:
+        return client.api_call(
+            "canvases.create",
+            json={
+                "title": title,
+                "document_content": {"type": "markdown", "markdown": markdown},
+            },
+        )
 
 
 def _promote_decision_to_brain(title: str, markdown: str, canvas_id: str | None) -> None:
@@ -76,39 +104,28 @@ def handle_write_decision_canvas(
     channel_id = context.channel_id or pending.channel_id
     thread_ts = body.get("message", {}).get("thread_ts") or pending.thread_ts
 
+    # --- Critical path: Canvas write (or durable fallback) + brain approve. ---
+    # A failure here means the user's request genuinely did not go through.
+    canvas_id: str | None = None
+    fallback_err: str | None = None
     try:
-        # Prefer conversations.canvases.create so the canvas lives on the channel.
-        try:
-            resp = client.api_call(
-                "conversations.canvases.create",
-                params={
-                    "channel_id": channel_id,
-                    "title": title,
-                    "document_content": {
-                        "type": "markdown",
-                        "markdown": pending.markdown,
-                    },
-                },
+        resp = _create_canvas(client, channel_id, title, pending.markdown)
+        if resp.get("ok"):
+            raw_canvas_id = (
+                resp.get("canvas_id")
+                or (resp.get("canvas") or {}).get("id")
+                or resp.get("id")
             )
-        except SlackApiError:
-            resp = client.api_call(
-                "canvases.create",
-                json={
-                    "title": title,
-                    "document_content": {
-                        "type": "markdown",
-                        "markdown": pending.markdown,
-                    },
-                },
-            )
-
-        if not resp.get("ok"):
-            err = resp.get("error", "unknown_error")
-            # Fallback: post markdown as a durable thread message.
+            canvas_id = str(raw_canvas_id) if raw_canvas_id else None
+        else:
+            # Canvas API unavailable: fall back to a durable thread post so the
+            # record is never lost. This is still part of the critical path --
+            # if it fails too, the write genuinely failed.
+            fallback_err = resp.get("error", "unknown_error")
             client.chat_postMessage(
                 channel=channel_id,
                 thread_ts=thread_ts,
-                text=f"Canvas API unavailable (`{err}`). Durable Decision Record below.",
+                text=f"Canvas API unavailable (`{fallback_err}`). Durable Decision Record below.",
                 blocks=[
                     {
                         "type": "section",
@@ -119,46 +136,48 @@ def handle_write_decision_canvas(
                     }
                 ],
             )
-            _promote_decision_to_brain(pending.title, pending.markdown, None)
-            decision_store.pop(decision_id)
-            _replace_actions(
-                client,
-                body,
-                f":warning: Canvas write failed (`{err}`); brain updated with fallback record.",
-            )
-            return
-
-        canvas_id = (
-            resp.get("canvas_id")
-            or (resp.get("canvas") or {}).get("id")
-            or resp.get("id")
-        )
-        client.chat_postMessage(
-            channel=channel_id,
-            thread_ts=thread_ts,
-            text=f"Decision Canvas created: {title}",
-            blocks=[
-                {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": (
-                            f":white_check_mark: *Decision Canvas written + company brain updated*\n"
-                            f"*{title}*"
-                            + (f"\nCanvas id: `{canvas_id}`" if canvas_id else "")
-                        ),
-                    },
-                }
-            ],
-        )
-        _promote_decision_to_brain(
-            pending.title, pending.markdown, str(canvas_id) if canvas_id else None
-        )
-        decision_store.pop(decision_id)
-        _replace_actions(client, body, ":white_check_mark: Canvas written · brain approved.")
+        _promote_decision_to_brain(pending.title, pending.markdown, canvas_id)
     except Exception as e:
-        logger.exception("write_decision_canvas failed")
+        logger.exception("write_decision_canvas critical path failed")
         _ephemeral(client, context, body, f"Failed to write canvas: {e}")
+        return
+
+    # --- Cosmetic follow-ups: never let these undo the success above. ---
+    if fallback_err is None:
+        try:
+            client.chat_postMessage(
+                channel=channel_id,
+                thread_ts=thread_ts,
+                text=f"Decision Canvas created: {title}",
+                blocks=[
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": (
+                                f":white_check_mark: *Decision Canvas written + company brain updated*\n"
+                                f"*{title}*"
+                                + (f"\nCanvas id: `{canvas_id}`" if canvas_id else "")
+                            ),
+                        },
+                    }
+                ],
+            )
+        except Exception as e:
+            logger.warning("write_decision_canvas confirmation post failed: %s", e)
+        status_text = ":white_check_mark: Canvas written · brain approved."
+    else:
+        status_text = (
+            f":warning: Canvas write failed (`{fallback_err}`); "
+            "brain updated with fallback record."
+        )
+
+    try:
+        decision_store.pop(decision_id)
+    except Exception as e:
+        logger.warning("write_decision_canvas decision_store cleanup failed: %s", e)
+
+    _replace_actions(client, body, status_text, logger)
 
 
 def handle_post_decision_summary(
@@ -190,7 +209,7 @@ def handle_post_decision_summary(
                 }
             ],
         )
-        _replace_actions(client, body, ":white_check_mark: Summary posted in thread.")
+        _replace_actions(client, body, ":white_check_mark: Summary posted in thread.", logger)
     except Exception as e:
         logger.exception("post_decision_summary failed")
         _ephemeral(client, context, body, f"Failed to post summary: {e}")
@@ -202,11 +221,7 @@ def handle_discard_decision(
     ack()
     decision_id = body["actions"][0]["value"]
     decision_store.pop(decision_id)
-    try:
-        _replace_actions(client, body, ":wastebasket: Decision draft discarded.")
-    except Exception as e:
-        logger.exception("discard_decision failed")
-        _ephemeral(client, context, body, f"Discarded locally; UI update failed: {e}")
+    _replace_actions(client, body, ":wastebasket: Decision draft discarded.", logger)
 
 
 def _ephemeral(client: WebClient, context: BoltContext, body: dict, text: str) -> None:
@@ -216,12 +231,33 @@ def _ephemeral(client: WebClient, context: BoltContext, body: dict, text: str) -
         client.chat_postEphemeral(channel=channel, user=user, text=text)
 
 
-def _replace_actions(client: WebClient, body: dict, status_text: str) -> None:
-    """Disable buttons by replacing the message actions with a status line."""
+def _post_to_response_url(response_url: str, status_text: str, blocks: list[dict]) -> None:
+    payload = json.dumps(
+        {"replace_original": True, "text": status_text, "blocks": blocks}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        response_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        resp.read()
+
+
+def _replace_actions(
+    client: WebClient, body: dict, status_text: str, logger: Logger | None = None
+) -> None:
+    """Disable buttons by replacing the message actions with a status line.
+
+    This is purely cosmetic UI cleanup and must NEVER raise: a failure here
+    (e.g. `chat.update` returning `message_not_found`) must not be mistaken
+    for the underlying action (canvas write, brain approve, etc.) failing.
+    Falls back to the interaction's `response_url`, then a plain ephemeral
+    note, then just logs.
+    """
     channel = body.get("channel", {}).get("id")
     ts = body.get("message", {}).get("ts")
-    if not channel or not ts:
-        return
     original_blocks = body.get("message", {}).get("blocks") or []
     kept = [b for b in original_blocks if b.get("type") != "actions"]
     kept.append(
@@ -230,9 +266,32 @@ def _replace_actions(client: WebClient, body: dict, status_text: str) -> None:
             "elements": [{"type": "mrkdwn", "text": status_text}],
         }
     )
-    client.chat_update(
-        channel=channel,
-        ts=ts,
-        text=status_text,
-        blocks=kept,
-    )
+
+    if channel and ts:
+        try:
+            client.chat_update(channel=channel, ts=ts, text=status_text, blocks=kept)
+            return
+        except Exception as e:
+            if logger:
+                logger.warning("_replace_actions: chat_update failed, falling back: %s", e)
+
+    response_url = body.get("response_url")
+    if response_url:
+        try:
+            _post_to_response_url(response_url, status_text, kept)
+            return
+        except Exception as e:
+            if logger:
+                logger.warning("_replace_actions: response_url fallback failed: %s", e)
+
+    user = body.get("user", {}).get("id")
+    if channel and user:
+        try:
+            client.chat_postEphemeral(channel=channel, user=user, text=status_text)
+            return
+        except Exception as e:
+            if logger:
+                logger.warning("_replace_actions: ephemeral fallback failed: %s", e)
+
+    if logger:
+        logger.warning("_replace_actions: no way to surface status update: %s", status_text)
