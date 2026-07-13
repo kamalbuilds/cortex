@@ -1,8 +1,8 @@
-# Cortex (Ledger) — Company Brain for Slack
+# Cortex (Ledger): Company Brain for Slack
 
 **Slack Agent Builder Challenge** · New Slack Agent track
 
-Permission-native institutional memory: **Real-Time Search** for live context, human-approved **company brain** nodes, **SOPs from reality**, Decision Records, optional **Slack MCP**.
+Permission-native institutional memory: **Real-Time Search** for live context, human-approved **company brain** nodes, **SOPs from reality**, Decision Records, risk registers, commitment trackers, thread action items, change digests, and optional **Slack MCP**.
 
 Not a generic chatbot. Not a fork of Slack. The brain *inside* Slack.
 
@@ -10,21 +10,37 @@ Not a generic chatbot. Not a fork of Slack. The brain *inside* Slack.
 
 | Official bar | Cortex |
 |--------------|--------|
-| Specific workflow | Compounding org memory + decision hygiene |
-| Tech only possible with RTS/MCP | Live permissioned search + MCP tools + agent surfaces |
+| Specific workflow | Compounding org memory and decision hygiene |
+| Tech only possible with RTS/MCP | Live permissioned search, MCP tools, Canvas, and agent surfaces |
 | Impact | Every knowledge org re-debates decisions weekly |
-| Demo wow | Brain gets smarter mid-demo after Approve |
+| Demo wow | Brain gets smarter after a human approves durable memory |
+
+## What's implemented
+
+Cortex has a deterministic, evidence-gated path for the workflows judges are likely to probe:
+
+- **Decision archaeology:** `Why did we kill project Gizmo?` reconstructs a Decision Record only from retrieved Slack evidence, stages it, and offers `Write Decision Canvas`.
+- **SOP from reality:** `Write an SOP for engineer onboarding from how we actually do it` drafts a process from real workspace messages, then waits for approval.
+- **Risk register:** `What risks are we carrying?` turns risk language into a source-linked table.
+- **Commitment tracker:** `What did we commit to this week?` extracts who, what, due date, source, and status.
+- **Action item extractor:** `Extract action items from this thread` scopes to the current thread when available.
+- **Change digest:** `What changed since yesterday?` groups retrieved context into decisions, blockers, launches, and risks.
+- **People status without pinging:** `What is Eliza doing?` scans public work signals instead of interrupting the person.
+- **Multiplayer board:** `Build a status board for launch` proposes a shared Canvas-style board for the channel.
+- **Company brain:** proposed nodes become durable only after a human clicks approve. App Home shows approved memory, pending approvals, open risks, open commitments, suggested workflows, export, and soft clear controls.
+
+Every deterministic answer labels its source mode (`RTS live`, `channel-history fallback`, or `approved brain`) and confidence tier. If no substantive evidence is found, Cortex refuses to fabricate rows, owners, dates, or decisions.
 
 ## Capabilities (PromptQL-class, Slack-native)
 
 | PromptQL pillar | Cortex in Slack |
 |-----------------|-----------------|
-| 1. Ask anything | RTS + history → Decision Record with citations |
-| 2. Build an SOP | SOP from how the team actually works → Approve → Canvas |
-| 3. Stop interrupting | `what is Eliza doing?` scans public work (e.g. #acct-edge) — **no ping** |
-| 4. Multiplayer build | `build a multiplayer dashboard for …` → shared Canvas board |
+| 1. Ask anything | RTS + history to evidence-grounded answers with citations |
+| 2. Build an SOP | SOP from how the team actually works to Approve to Canvas |
+| 3. Stop interrupting | `what is Eliza doing?` scans public work, with no ping |
+| 4. Multiplayer build | `build a multiplayer dashboard for ...` creates a shared Canvas board |
 
-Plus: company brain (propose → approve), App Home map, disk-backed drafts so buttons survive reloads.
+Plus: company brain, App Home workbench, disk-backed drafts so buttons survive reloads, and Canvas fallbacks when Slack Canvas APIs are unavailable.
 
 Sandbox demo user: **Eliza Berry** (`@eliza_berry`) already has Edge account work in `#acct-edge`.
 
@@ -46,11 +62,15 @@ export SEED_TEAM_ID=T0BGHG31V7U   # ledger workspace
 python scripts/seed_demo.py
 ```
 
-Demo prompts:
+Try these prompts:
 
 ```text
 @Cortex Why did we kill project Gizmo?
 @Cortex Write an SOP for engineer onboarding from how we actually do it
+@Cortex What risks are we carrying?
+@Cortex What did we commit to this week?
+@Cortex Extract action items from this thread
+@Cortex What changed since yesterday?
 @Cortex What is already in the company brain?
 ```
 
@@ -62,44 +82,38 @@ Demo prompts:
 | `LEDGER_MODEL` | e.g. `openai/gpt-oss-20b:free` |
 | `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` |
 | `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN` | Socket Mode |
+| `CORTEX_STORE_PATH` | Optional path override for local brain and decision stores |
 
-The `openai` Python package is the **API client dialect**; models run on **OpenRouter**.
-
-## Architecture
-
-See [ARCHITECTURE.md](./ARCHITECTURE.md). Demo script: [scripts/demo_script.md](./scripts/demo_script.md).
+The `openai` Python package is the **API client dialect**; models run on **OpenRouter** unless configured otherwise.
 
 ## Local dev / public URL
 
-`manifest.json` ships with placeholder `https://YOUR_PUBLIC_URL` values for
-`redirect_urls`, `event_subscriptions.request_url`, and
-`interactivity.request_url`. Replace them with your own public tunnel (ngrok,
-Cloudflare Tunnel, a deployed host, etc.) before running `slack manifest
-update` or installing the app from this manifest. Socket Mode (`python
-app.py`) does not need a public URL at all; only the OAuth flow in
-`app_oauth.py` does.
+`manifest.json` ships with placeholder `https://YOUR_PUBLIC_URL` values for `redirect_urls`, `event_subscriptions.request_url`, and `interactivity.request_url`. Replace them with your own public tunnel (ngrok, Cloudflare Tunnel, a deployed host, etc.) before running `slack manifest update` or installing the app from this manifest. Socket Mode (`python app.py`) does not need a public URL; only the OAuth flow in `app_oauth.py` does.
 
-## Limitations & data handling
+## Privacy and data retention
 
-Cortex persists two kinds of institutional memory to a single local JSON
-file, not to a database or external service:
+Cortex is designed around query-scoped retrieval and human approval:
 
-- **Decision drafts** (`agent/decision_store.py`): staged Decision Records
-  before a human approves them.
-- **Company brain nodes** (`agent/brain_store.py`): proposed and approved
-  decisions/SOPs/facts/risks/commitments.
+- RTS calls are query-scoped and permission-aware. Cortex does not bulk-export the workspace.
+- Retrieved Slack messages are used for the current answer and cited back as permalinks when available.
+- Durable company memory is only what a human approves.
+- Drafts and proposed nodes are disk-backed so button clicks survive process reloads.
+- Proposed and rejected nodes expire by store TTL; approved nodes remain until cleared.
 
-Both are read/written through `agent/persist.py`, which stores everything in
-one file at:
+Cortex persists local state in a single JSON file, not in an external database:
 
-```
+- **Decision drafts** (`agent/decision_store.py`): staged Decision Records before a human approves them.
+- **Company brain nodes** (`agent/brain_store.py`): proposed, approved, and rejected decisions, SOPs, facts, risks, and commitments.
+
+Both stores are read/written through `agent/persist.py` at:
+
+```text
 <repo>/.data/cortex_store.json
 ```
 
-Override the location with the `CORTEX_STORE_PATH` environment variable
-(tests do this to keep runs isolated). The file is gitignored by default.
+Override this path with `CORTEX_STORE_PATH`. The file is gitignored by default.
 
-To clear all local state (drafts and approved brain nodes):
+To clear local brain state from Slack, use the App Home soft clear control. It marks approved and pending nodes as rejected so they no longer appear as active memory. For local development, you can also remove the store file manually:
 
 ```bash
 rm -f .data/cortex_store.json
@@ -107,14 +121,19 @@ rm -f .data/cortex_store.json
 rm -f "$CORTEX_STORE_PATH"
 ```
 
-OAuth installation state (`FileInstallationStore` / `FileOAuthStateStore`,
-used only by `app_oauth.py`) lives separately under `./data/installations`
-and `./data/states` and can be cleared the same way (`rm -rf ./data`).
+OAuth installation state used by `app_oauth.py` lives separately under `./data/installations` and `./data/states`.
 
-Nothing here is sent anywhere except the LLM calls made through OpenRouter
-(or OpenAI-compatible endpoints) for generating answers, and the Slack API
-calls needed to search, read, and write within the workspace's granted
-scopes.
+## Known limitations
+
+- Local persistence is a hackathon-ready JSON store, not a multi-tenant production database.
+- Socket Mode is the fastest local path. Hosted OAuth requires replacing placeholder public URLs first.
+- If user OAuth or action tokens are unavailable, Cortex can fall back to channel history, but it labels that mode and may have weaker coverage.
+- Canvas API availability can vary by workspace and scopes. Cortex falls back to durable thread posts when Canvas creation fails.
+- The LLM provider receives the prompt context needed for answer generation according to your configured OpenRouter or OpenAI-compatible endpoint.
+
+## Architecture
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md). Demo script: [scripts/demo_script.md](./scripts/demo_script.md).
 
 ## Tests
 
