@@ -1,0 +1,94 @@
+{
+  "generated_at": "2026-07-13T17:33:06.484761+00:00",
+  "auth": {
+    "ok": true,
+    "team": "ledger",
+    "url": "https://getledger.enterprise.slack.com/",
+    "user": "ledger_local",
+    "bot_user_id": "U0BHC53PX9N"
+  },
+  "channel": "C0BGHG4CG58",
+  "seeded_already": false,
+  "workflow_runs": [
+    {
+      "prompt": "Why did we kill project Gizmo?",
+      "handled": true,
+      "elapsed_s": 5.44,
+      "action_ids": [
+        "write_decision_canvas",
+        "post_decision_summary",
+        "discard_decision"
+      ],
+      "preview": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`\n\n*Decision*\nProduct leadership decided to kill Project Gizmo after beta and reassign the team to core reliability.\n",
+      "source_line": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`"
+    },
+    {
+      "prompt": "Write an SOP for engineer onboarding from how we actually do it",
+      "handled": true,
+      "elapsed_s": 3.71,
+      "action_ids": [
+        "approve_brain_node",
+        "reject_brain_node"
+      ],
+      "preview": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`\n\n*SOP draft:* *Engineer onboarding*\n\n1. Invite to #eng and #product.",
+      "source_line": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`"
+    },
+    {
+      "prompt": "What risks are we carrying?",
+      "handled": true,
+      "elapsed_s": 4.63,
+      "action_ids": [
+        "approve_brain_node",
+        "reject_brain_node"
+      ],
+      "preview": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`\n\n*Risk register (evidence-grounded)*\n\n| Risk | Owner | Severity | Evidence |",
+      "source_line": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`"
+    },
+    {
+      "prompt": "What did we commit to this week?",
+      "handled": true,
+      "elapsed_s": 4.45,
+      "action_ids": [
+        "approve_brain_node",
+        "reject_brain_node"
+      ],
+      "preview": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`\n\n*Commitment tracker (evidence-grounded)*\n\n| Who | What | Due | Source | Status |",
+      "source_line": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `high`"
+    },
+    {
+      "prompt": "What changed since yesterday?",
+      "handled": true,
+      "elapsed_s": 1.23,
+      "action_ids": [
+        "approve_brain_node",
+        "reject_brain_node"
+      ],
+      "preview": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `medium`\n\n*Change digest*\n\n*Launches*",
+      "source_line": "*Source:* `channel-history fallback` \u00b7 *Confidence:* `medium`"
+    },
+    {
+      "prompt": "What is already in the company brain?",
+      "handled": true,
+      "elapsed_s": 0.0,
+      "action_ids": [],
+      "preview": "*Company brain status*\n\nApproved: *0* \u00b7 Pending approval: *15*\nPending: `fact` Change digest, `commitment` Commitment tracker, `risk` Risk register, `sop` Engineer onboarding, `decision` Kill Project Gizmo\n",
+      "source_line": "unknown"
+    }
+  ],
+  "canvas_write": {
+    "attempted": true,
+    "ok": true,
+    "canvas_id": "F0BH10ZA0EN",
+    "error": null
+  },
+  "reaction_capture": {
+    "attempted": true,
+    "reactor": "U07HUMANXYZ",
+    "message_ts": "1783964076.452129",
+    "fact_nodes_before": 4,
+    "fact_nodes_after": 5,
+    "created_node": true,
+    "captured_title": "Decision: freeze new vendor onboarding until security review lands.",
+    "source_permalink": "https://e0bge794dfx-yiq3xzgs.slack.com/archives/C0BGHG4CG58/p1783964076452129?thread_ts=1783964076.452129&cid=C0BGHG4CG58"
+  }
+}
