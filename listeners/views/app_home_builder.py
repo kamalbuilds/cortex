@@ -100,7 +100,10 @@ def build_app_home_view(
                     "*Try*\n"
                     "• `Why did we kill project Gizmo?`\n"
                     "• `Write an SOP for engineer onboarding from how we actually do it`\n"
-                    "• `What is the company brain?`"
+                    "• `What risks are we carrying?`\n"
+                    "• `What did we commit to this week?`\n"
+                    "• `Extract action items from this thread`\n"
+                    "• `What changed since yesterday?`"
                 ),
             },
         },

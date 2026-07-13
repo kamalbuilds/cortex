@@ -41,6 +41,11 @@ class TestAppHomeOpened:
         kwargs = self.fake_client.assistant_threads_setSuggestedPrompts.call_args.kwargs
         assert kwargs["channel_id"] == "D123"
         assert isinstance(kwargs["prompts"], list)
+        messages = "\n".join(p["message"] for p in kwargs["prompts"])
+        assert "What risks are we carrying?" in messages
+        assert "What did we commit to this week?" in messages
+        assert "Extract action items from this thread" in messages
+        assert "What changed since yesterday?" in messages
         self.fake_client.views_publish.assert_not_called()
 
     def test_views_publish_exception(self, caplog):

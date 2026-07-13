@@ -20,6 +20,22 @@ SUGGESTED_PROMPTS = [
         "title": "Multiplayer build",
         "message": "Build a multiplayer dashboard for Project Gizmo and Edge accounts we can share in this channel.",
     },
+    {
+        "title": "Risk register",
+        "message": "What risks are we carrying? Turn workspace evidence into a risk register.",
+    },
+    {
+        "title": "Commitments",
+        "message": "What did we commit to this week? Extract owner, due date, source, and status.",
+    },
+    {
+        "title": "Action items",
+        "message": "Extract action items from this thread with owners, due dates, and evidence.",
+    },
+    {
+        "title": "Change digest",
+        "message": "What changed since yesterday? Group decisions, blockers, launches, and risks.",
+    },
 ]
 
 
