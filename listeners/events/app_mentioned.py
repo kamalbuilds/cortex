@@ -17,6 +17,54 @@ LOADING = [
     "Staging brain / decision proposal…",
 ]
 
+CAPABILITY_EXAMPLES = [
+    ("Decision reconstruction", "@Cortex why did we kill project Gizmo?"),
+    ("SOP from reality", "@Cortex what's our onboarding SOP?"),
+    ("Risk register", "@Cortex what risks are we carrying?"),
+    ("Commitment tracker", "@Cortex what did we commit to this week?"),
+    ("Action items", "@Cortex extract action items from this thread"),
+    ("Change digest", "@Cortex what changed since yesterday?"),
+    ("People status", "@Cortex what is @user doing?"),
+    ("Multiplayer board", "@Cortex build a dashboard for X"),
+]
+
+
+def build_capabilities_card() -> tuple[str, list[dict]]:
+    """Pure builder for the fallback card shown when the reasoning-model lane fails.
+
+    Kept dependency-free (no Slack client, no exceptions) so it is trivially unit
+    testable and safe to call from an except block.
+    """
+    text = (
+        "I could not reach the reasoning model for that one. "
+        "Here is what Cortex can help with."
+    )
+    blocks: list[dict] = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": "Here is what Cortex can do"},
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "I ran into trouble reaching the reasoning model for that question. "
+                    "Try one of these instead, copy and paste works:"
+                ),
+            },
+        },
+        {"type": "divider"},
+    ]
+    for label, example in CAPABILITY_EXAMPLES:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"*{label}*\n`{example}`"},
+            }
+        )
+    return text, blocks
+
 
 def handle_app_mentioned(
     client: WebClient,
@@ -87,14 +135,21 @@ def handle_app_mentioned(
         else:
             input_items = cleaned_text
 
-        result = run_agent(input_items, deps)
+        try:
+            result = run_agent(input_items, deps)
 
-        streamer = say_stream()
-        streamer.append(markdown_text=result.final_output)
-        feedback_blocks = build_feedback_blocks()
-        streamer.stop(blocks=feedback_blocks)
+            streamer = say_stream()
+            streamer.append(markdown_text=result.final_output)
+            feedback_blocks = build_feedback_blocks()
+            streamer.stop(blocks=feedback_blocks)
 
-        conversation_store.set_history(channel_id, thread_ts, result.to_input_list())
+            conversation_store.set_history(channel_id, thread_ts, result.to_input_list())
+        except Exception as agent_error:
+            logger.exception(
+                f"Cortex reasoning-model lane failed, showing capabilities card: {agent_error}"
+            )
+            card_text, card_blocks = build_capabilities_card()
+            say(text=card_text, blocks=card_blocks, thread_ts=thread_ts)
 
     except Exception as e:
         logger.exception(f"Failed to handle app mention: {e}")

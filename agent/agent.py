@@ -93,9 +93,16 @@ _using_openrouter = bool(os.environ.get("OPENROUTER_API_KEY")) or (
 _base_url = os.environ.get("OPENAI_BASE_URL") or (
     "https://openrouter.ai/api/v1" if _using_openrouter else None
 )
-_model = os.environ.get("LEDGER_MODEL") or os.environ.get(
-    "OPENAI_MODEL", "openai/gpt-oss-20b:free"
-)
+# Free-tier OpenRouter slugs (":free") load-balance across many backend providers whose
+# usage payloads are inconsistent; some omit fields the OpenAI Agents SDK's response
+# models require (observed live: "1 validation error for InputTokensDetails
+# cache_write_tokens Field required"). openai-agents>=0.18.1 (pinned in
+# pyproject.toml/requirements.txt) normalizes missing cache_write_tokens for the
+# documented code paths, but a paid, single-provider model is materially less likely to
+# hit an undocumented usage-schema edge case in the first place. LEDGER_MODEL /
+# OPENAI_MODEL env vars always take precedence over this default.
+_DEFAULT_MODEL = "openai/gpt-4o-mini"
+_model = os.environ.get("LEDGER_MODEL") or os.environ.get("OPENAI_MODEL", _DEFAULT_MODEL)
 
 if _api_key:
     if _using_openrouter or _base_url:
