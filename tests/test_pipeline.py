@@ -29,6 +29,25 @@ def test_query_classifiers():
     assert is_multiplayer_build_query("build a multiplayer dashboard for Gizmo")
 
 
+def test_support_reply_classifier():
+    from agent.pipeline import is_support_reply_query
+
+    assert is_support_reply_query(
+        "Draft a reply for a customer whose export is timing out"
+    )
+    assert is_support_reply_query("How did we resolve the export timeout issue?")
+    assert is_support_reply_query("reply to this customer about their export issue")
+    assert is_support_reply_query("reply to the ticket about slow exports")
+    assert is_support_reply_query("What did we tell the customer about exports?")
+    assert is_support_reply_query("resolution for export timeouts")
+    # Must not steal decision / SOP / risk queries.
+    assert not is_support_reply_query("Why did we kill project Gizmo?")
+    assert not is_support_reply_query("Write an SOP for engineer onboarding")
+    assert not is_support_reply_query("what risks are we carrying?")
+    assert not is_decision_query("How did we resolve the export timeout issue?")
+    assert not is_sop_query("Draft a reply for a customer whose export is timing out")
+
+
 def test_filter_drops_question_and_dupes():
     query = "Why did we kill project Gizmo?"
     messages = [
@@ -341,6 +360,86 @@ def test_change_digest_no_fabrication_when_evidence_empty():
     result = synthesize_change_digest(_empty_deps(), "what changed since yesterday?")
     assert result.blocks
     assert "invent" in result.text.lower()
+
+
+# --- Cortex for Support: draft a reply from a prior resolution -------------
+
+
+class _FakeSupportClient:
+    """WebClient double: a resolved support ticket thread as evidence."""
+
+    def conversations_history(self, channel, limit):
+        return {
+            "messages": [
+                {
+                    "ts": "200.1",
+                    "user": "U9",
+                    "text": (
+                        "Customer report: exports from the Edge dashboard time out "
+                        "on datasets over 50k rows."
+                    ),
+                },
+                {
+                    "ts": "200.2",
+                    "user": "U9",
+                    "text": (
+                        "Resolution: switched large exports to the async export "
+                        "queue and emailed the signed download link. Root cause "
+                        "was the synchronous export path, not the customer's data."
+                    ),
+                },
+            ]
+        }
+
+    def conversations_replies(self, channel, ts, limit):
+        return {"messages": []}
+
+    def chat_getPermalink(self, channel, message_ts):
+        return {
+            "ok": True,
+            "permalink": f"https://example.slack.com/archives/C1/p{message_ts}",
+        }
+
+
+def test_support_reply_cites_prior_resolution_and_drafts_reply():
+    from agent.pipeline import synthesize_support_reply
+
+    deps = AgentDeps(
+        client=_FakeSupportClient(),
+        user_id="U1",
+        channel_id="C1",
+        thread_ts="",
+        message_ts="1",
+    )
+    result = synthesize_support_reply(
+        deps, "Draft a reply for a customer whose export is timing out"
+    )
+    assert "Based on how we resolved this before" in result.text
+    assert "async export queue" in result.text
+    assert "Draft reply" in result.text
+    assert "archives/C1/p200.2" in result.text
+    assert result.blocks
+
+    action_ids = [
+        el.get("action_id")
+        for b in result.blocks
+        if b.get("type") == "actions"
+        for el in b.get("elements", [])
+    ]
+    assert "approve_brain_node" in action_ids
+
+
+def test_support_reply_no_fabrication_when_evidence_empty():
+    from agent.pipeline import synthesize_support_reply
+
+    result = synthesize_support_reply(
+        _empty_deps(), "Draft a reply for a customer whose export is timing out"
+    )
+    assert result.blocks
+    assert "invent" in result.text.lower()
+    assert "Draft reply" not in result.text
+    # Evidence gate: nothing durable found, so no brain node / Approve button staged.
+    assert all(b.get("type") != "actions" for b in result.blocks)
 
 
 # --- Compounding memory: approved company-brain nodes get surfaced + cited ---

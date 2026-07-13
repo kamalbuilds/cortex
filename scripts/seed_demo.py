@@ -194,6 +194,37 @@ CHANGE_DIGEST = [
 ]
 
 
+SUPPORT = [
+    (
+        None,
+        ":bulb: *Support ticket #4821* - customer report: exports from the Edge "
+        "dashboard time out on datasets over 50k rows.",
+    ),
+    (
+        "thread",
+        "Diagnosis: export job hits the API gateway's 30s timeout before the CSV "
+        "stream finishes for large datasets. Reproduced by replaying the customer's "
+        "account in staging.",
+    ),
+    (
+        "reply",
+        "Resolution: switched large exports (over 20k rows) to the async export "
+        "queue and email the signed download link when it's ready. Root cause was "
+        "the synchronous export path, not the customer's data.",
+    ),
+    (
+        "reply",
+        "Steps we took: (1) flagged the account for async export, (2) reran their "
+        "export, (3) sent the signed download link, (4) added a 20k-row threshold "
+        "so future large exports route async automatically.",
+    ),
+    (
+        None,
+        "Follow-up from customer: confirmed the export finished and the file "
+        "matches their expectations. Ticket #4821 closed.",
+    ),
+]
+
 NAMED_SCRIPTS = [
     ("Gizmo decision thread", GIZMO),
     ("Engineer onboarding SOP thread", ONBOARDING),
@@ -201,6 +232,7 @@ NAMED_SCRIPTS = [
     ("Commitments thread", COMMITMENTS),
     ("Action items thread", ACTION_ITEMS),
     ("Change digest thread", CHANGE_DIGEST),
+    ("Support resolution thread", SUPPORT),
 ]
 
 
@@ -384,6 +416,10 @@ def main() -> int:
     print("  @Cortex What did we commit to this week?")
     print("  @Cortex Extract action items from this thread")
     print("  @Cortex What changed since yesterday?")
+    print(
+        "  @Cortex Draft a reply for a customer whose export is timing out, "
+        "based on how we resolved this before"
+    )
     return 0
 
 
